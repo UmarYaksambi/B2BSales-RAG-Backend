@@ -766,6 +766,49 @@ async def general_exception_handler(request: Request, exc: Exception):
         content={"error": "Internal server error", "status_code": 500}
     )
 
+@app.delete("/documents")
+async def delete_all_documents():
+    """
+    Delete all uploaded documents and clear all related metadata and vector DB files.
+    """
+    global faiss_index, chunks, metadata
+
+    try:
+        # Remove all PDF files
+        deleted_files = []
+        if PDFS_DIR.exists():
+            for pdf_file in PDFS_DIR.glob("*.pdf"):
+                try:
+                    pdf_file.unlink()
+                    deleted_files.append(pdf_file.name)
+                except Exception as e:
+                    logger.warning(f"Failed to delete {pdf_file}: {e}")
+
+        # Clear in-memory data
+        if faiss_index is not None:
+            faiss_index.reset()
+        chunks.clear()
+        metadata.clear()
+
+        # Remove vector DB files
+        if FAISS_INDEX_PATH.exists():
+            try:
+                FAISS_INDEX_PATH.unlink()
+            except Exception as e:
+                logger.warning(f"Failed to delete FAISS index file: {e}")
+        if METADATA_PATH.exists():
+            try:
+                METADATA_PATH.unlink()
+            except Exception as e:
+                logger.warning(f"Failed to delete metadata file: {e}")
+
+        logger.info("Deleted all documents and cleared vector DB files")
+        return {"message": f"All documents deleted ({len(deleted_files)} files removed) and vector DB cleared."}
+
+    except Exception as e:
+        logger.error(f"Error deleting all documents: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete all documents: {str(e)}")
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
