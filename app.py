@@ -9,6 +9,13 @@ from datetime import datetime
 import traceback
 import pickle
 
+from PIL import Image
+from pdf2image import convert_from_path
+import pytesseract
+import docx
+import openpyxl
+from pptx import Presentation
+
 import faiss
 import numpy as np
 import tiktoken
@@ -28,7 +35,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Configuration
-PDFS_DIR = Path("./pdfs")
+PDFS_DIR = Path("./data")
 VECTOR_DB_DIR = Path("./vector_db")
 FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
 METADATA_PATH = VECTOR_DB_DIR / "metadata.pkl"
@@ -38,6 +45,7 @@ TOP_K = 4
 EMBEDDING_MODEL = "intfloat/e5-small-v2"
 GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 # API Keys
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
@@ -202,22 +210,191 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = OVERLAP_S
             if chunk.strip():
                 chunks.append(chunk.strip())
         return chunks
+    
+from fastapi import UploadFile, File
+
+# Allowed file extensions for uploads and deletions
+ALLOWED_EXTENSIONS = [".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"]
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan management"""
+    logger.info("Starting Sales Assistant API")
+    
+    try:
+        # Initialize embedding model
+        initialize_embedding_model()
+        
+        # Initialize FAISS index
+        initialize_index()
+        
+        # Create directories
+        PDFS_DIR.mkdir(exist_ok=True)
+        VECTOR_DB_DIR.mkdir(exist_ok=True)
+        
+        # Load existing PDFs
+        if PDFS_DIR.exists():
+            pdf_files = list(PDFS_DIR.glob("*.pdf"))
+            if pdf_files:
+                logger.info(f"Loading {len(pdf_files)} existing PDFs")
+                for pdf_file in pdf_files:
+                    try:
+                        await process_pdf_upload(pdf_file, pdf_file.name)
+                    except Exception as e:
+                        logger.error(f"Failed to load {pdf_file}: {e}")
+        
+        # Load existing FAISS index and metadata if available
+        load_vector_db()
+        
+        logger.info("API startup complete")
+        yield
+        
+    except Exception as e:
+        logger.error(f"Startup error: {e}")
+        raise
+    finally:
+        logger.info("Shutting down Sales Assistant API")
+        # Save FAISS index and metadata on shutdown
+        try:
+            save_vector_db()
+            logger.info("FAISS index and metadata saved to disk")
+        except Exception as e:
+            logger.error(f"Failed to save FAISS index and metadata: {e}")
+
+# --- then create your app ---
+app = FastAPI(
+    title="Sales Assistant API", 
+    version="2.0.0", 
+    description="Sales Assistant API with e5-small-v2 embeddings",
+    lifespan=lifespan
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
+
+@app.post("/upload", response_model=UploadResponse)
+async def upload_file(file: UploadFile = File(...)):
+    # Validate file extension
+    if not file.filename or Path(file.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Only PDF, DOCX, XLSX, XLS, PPTX, and PPT files are allowed")
+    # Validate file size (200MB)
+    contents = await file.read()
+    if len(contents) > 200 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 200MB)")
+    file_path = PDFS_DIR / file.filename
+    if file_path.exists():
+        raise HTTPException(status_code=409, detail="File already exists")
+    try:
+        with open(file_path, "wb") as f:
+            f.write(contents)
+        chunks_added = await process_pdf_upload(file_path, file.filename)
+        total_chunks = len(chunks)
+        return UploadResponse(
+            message="File uploaded and processed successfully",
+            filename=file.filename,
+            chunks_added=chunks_added,
+            total_chunks=total_chunks
+        )
+    except Exception as e:
+        if file_path.exists():
+            try:
+                file_path.unlink()
+            except Exception:
+                pass
+        logger.error(f"Upload failed for {file.filename}: {e}")
+        raise
+
+def extract_text_from_file(file_path: Path) -> str:
+    ext = file_path.suffix.lower()
+    try:
+        if ext == ".pdf":
+            text = extract_text_from_pdf(file_path)
+        elif ext == ".docx":
+            text = extract_text_from_docx(file_path)
+        elif ext in [".xlsx", ".xls"]:
+            text = extract_text_from_excel(file_path)
+        elif ext in [".pptx", ".ppt"]:
+            text = extract_text_from_ppt(file_path)
+        else:
+            logger.warning(f"Unsupported file format: {ext}")
+            raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
+        if not text or not text.strip():
+            logger.warning(f"No extractable text found in {file_path.name}")
+            raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
+        return text
+    except Exception as e:
+        logger.error(f"Failed to extract text from {file_path.name}: {e}")
+        raise
 
 def extract_text_from_pdf(pdf_path: Path) -> str:
-    """Extract text from PDF file"""
     try:
-        doc = fitz.Document(pdf_path)
+        doc = fitz.Document(str(pdf_path))
         text = ""
         for page_num in range(doc.page_count):
             page = doc.load_page(page_num)
             page_text = page.get_text("text")
-            if page_text.strip():  # Only add non-empty pages
+            if page_text.strip():
                 text += f"\n--- Page {page_num + 1} ---\n{page_text}"
-        doc.close()
+            else:
+                images = convert_from_path(
+                    str(pdf_path),
+                    first_page=page_num+1,
+                    last_page=page_num+1,
+                    poppler_path=r"C:\Users\umary\poppler-24.08.0\Library\bin"
+                )                
+                if images:
+                    ocr_text = pytesseract.image_to_string(images[0])
+                    if ocr_text.strip():
+                        text += f"\n--- Page {page_num + 1} [OCR] ---\n{ocr_text}"
         return text.strip()
     except Exception as e:
-        logger.error(f"Error extracting text from {pdf_path}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to extract text from PDF: {str(e)}")
+        logger.error(f"OCR error in PDF: {e}")
+        raise HTTPException(status_code=500, detail=f"OCR PDF error: {str(e)}")
+
+def extract_text_from_docx(file_path: Path) -> str:
+    try:
+        doc = docx.Document(str(file_path))
+        text = "\n".join([para.text for para in doc.paragraphs if para.text.strip()])
+        return text
+    except Exception as e:
+        logger.error(f"Word file error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to extract text from Word document")
+
+def extract_text_from_excel(file_path: Path) -> str:
+    try:
+        wb = openpyxl.load_workbook(file_path, data_only=True)
+        text = ""
+        for sheet in wb.worksheets:
+            for row in sheet.iter_rows():
+                row_text = [str(cell.value) if cell.value is not None else "" for cell in row]
+                if any(cell.strip() for cell in row_text):
+                    text += "\t".join(row_text) + "\n"
+        return text.strip()
+    except Exception as e:
+        logger.error(f"Excel file error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to extract text from Excel file")
+
+def extract_text_from_ppt(file_path: Path) -> str:
+    try:
+        prs = Presentation(str(file_path))
+        text = ""
+        for slide_num, slide in enumerate(prs.slides):
+            slide_text = []
+            for shape in slide.shapes:
+                if hasattr(shape, "has_text_frame") and shape.has_text_frame and shape.text_frame.text.strip():
+                    slide_text.append(shape.text_frame.text)
+            if slide_text:
+                text += f"\n--- Slide {slide_num + 1} ---\n" + "\n".join(slide_text)
+        return text.strip()
+    except Exception as e:
+        logger.error(f"PPT file error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to extract text from PowerPoint")
+
 
 async def query_groq(question: str, context: str) -> str:
     """Query Groq API for chat completion with better error handling"""
@@ -317,7 +494,7 @@ async def process_pdf_upload(file_path: Path, filename: str) -> int:
     
     try:
         # Extract text
-        text = extract_text_from_pdf(file_path)
+        text = extract_text_from_file(file_path)
         if not text or not text.strip():
             raise HTTPException(status_code=400, detail="No text found in PDF")
         
@@ -382,66 +559,8 @@ def load_vector_db():
         return True
     return False
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Application lifespan management"""
-    logger.info("Starting Sales Assistant API")
-    
-    try:
-        # Initialize embedding model
-        initialize_embedding_model()
-        
-        # Initialize FAISS index
-        initialize_index()
-        
-        # Create directories
-        PDFS_DIR.mkdir(exist_ok=True)
-        VECTOR_DB_DIR.mkdir(exist_ok=True)
-        
-        # Load existing PDFs
-        if PDFS_DIR.exists():
-            pdf_files = list(PDFS_DIR.glob("*.pdf"))
-            if pdf_files:
-                logger.info(f"Loading {len(pdf_files)} existing PDFs")
-                for pdf_file in pdf_files:
-                    try:
-                        await process_pdf_upload(pdf_file, pdf_file.name)
-                    except Exception as e:
-                        logger.error(f"Failed to load {pdf_file}: {e}")
-        
-        # Load existing FAISS index and metadata if available
-        load_vector_db()
-        
-        logger.info("API startup complete")
-        yield
-        
-    except Exception as e:
-        logger.error(f"Startup error: {e}")
-        raise
-    finally:
-        logger.info("Shutting down Sales Assistant API")
-        # Save FAISS index and metadata on shutdown
-        try:
-            save_vector_db()
-            logger.info("FAISS index and metadata saved to disk")
-        except Exception as e:
-            logger.error(f"Failed to save FAISS index and metadata: {e}")
-
-# FastAPI app
-app = FastAPI(
-    title="Sales Assistant API", 
-    version="2.0.0", 
-    description="Sales Assistant API with e5-small-v2 embeddings",
-    lifespan=lifespan
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"]
-)
+# Allowed file extensions for uploads and deletions
+ALLOWED_EXTENSIONS = [".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"]
 
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
@@ -455,15 +574,15 @@ async def health_check():
         total_chunks=len(chunks)
     )
 
-@app.post("/upload", response_model=UploadResponse)
-async def upload_pdf(file: UploadFile = File(...)):
-    """Upload and process a PDF file"""
     # Validate file
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+    if not file.filename or Path(file.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Only PDF, DOCX, XLSX, XLS, PPTX, and PPT files are allowed")
     
-    if file.size and file.size > 50 * 1024 * 1024:  # 50MB limit
-        raise HTTPException(status_code=400, detail="File too large (max 50MB)")
+    if file.size and file.size > 200 * 1024 * 1024:  # 50MB limit
+        raise HTTPException(status_code=400, detail="File too large (max 200MB)")
+    
+    if file.size and file.size > 2000 * 1024 * 1024:  # 50MB limit
+        raise HTTPException(status_code=400, detail="File too large (max 2000MB)")
     
     # Check if file already exists
     file_path = PDFS_DIR / file.filename
@@ -607,11 +726,13 @@ async def clear_all_data():
         
         # Clear PDF files
         if PDFS_DIR.exists():
-            for pdf_file in PDFS_DIR.glob("*.pdf"):
-                try:
-                    pdf_file.unlink()
-                except Exception as e:
-                    logger.warning(f"Failed to delete {pdf_file}: {e}")
+            for file in PDFS_DIR.glob("*"):
+                if file.suffix.lower() in ALLOWED_EXTENSIONS:
+                    try:
+                        file.unlink()
+                    except Exception as e:
+                        logger.warning(f"Failed to delete {file}: {e}")
+
         
         logger.info("Cleared all data")
         save_vector_db()
