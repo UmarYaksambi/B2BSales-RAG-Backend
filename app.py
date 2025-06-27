@@ -35,7 +35,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Configuration
-PDFS_DIR = Path("./data")
+DOC_DIR = Path("./data")
 VECTOR_DB_DIR = Path("./vector_db")
 FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
 METADATA_PATH = VECTOR_DB_DIR / "metadata.pkl"
@@ -220,41 +220,35 @@ ALLOWED_EXTENSIONS = [".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"]
 async def lifespan(app: FastAPI):
     """Application lifespan management"""
     logger.info("Starting Sales Assistant API")
-    
     try:
         # Initialize embedding model
         initialize_embedding_model()
-        
         # Initialize FAISS index
         initialize_index()
-        
         # Create directories
-        PDFS_DIR.mkdir(exist_ok=True)
+        DOC_DIR.mkdir(exist_ok=True)
         VECTOR_DB_DIR.mkdir(exist_ok=True)
-        
-        # Load existing PDFs
-        if PDFS_DIR.exists():
-            pdf_files = list(PDFS_DIR.glob("*.pdf"))
-            if pdf_files:
-                logger.info(f"Loading {len(pdf_files)} existing PDFs")
-                for pdf_file in pdf_files:
+        # Load existing documents for all allowed extensions
+        if DOC_DIR.exists():
+            files = []
+            for ext in ALLOWED_EXTENSIONS:
+                files.extend(DOC_DIR.glob(f"*{ext}"))
+            if files:
+                logger.info(f"Loading {len(files)} existing documents")
+                for file in files:
                     try:
-                        await process_pdf_upload(pdf_file, pdf_file.name)
+                        await process_document_upload(file, file.name)
                     except Exception as e:
-                        logger.error(f"Failed to load {pdf_file}: {e}")
-        
+                        logger.error(f"Failed to load {file}: {e}")
         # Load existing FAISS index and metadata if available
         load_vector_db()
-        
         logger.info("API startup complete")
         yield
-        
     except Exception as e:
         logger.error(f"Startup error: {e}")
         raise
     finally:
         logger.info("Shutting down Sales Assistant API")
-        # Save FAISS index and metadata on shutdown
         try:
             save_vector_db()
             logger.info("FAISS index and metadata saved to disk")
@@ -286,13 +280,13 @@ async def upload_file(file: UploadFile = File(...)):
     contents = await file.read()
     if len(contents) > 200 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (max 200MB)")
-    file_path = PDFS_DIR / file.filename
+    file_path = DOC_DIR / file.filename
     if file_path.exists():
         raise HTTPException(status_code=409, detail="File already exists")
     try:
         with open(file_path, "wb") as f:
             f.write(contents)
-        chunks_added = await process_pdf_upload(file_path, file.filename)
+        chunks_added = await process_document_upload(file_path, file.filename)
         total_chunks = len(chunks)
         return UploadResponse(
             message="File uploaded and processed successfully",
@@ -411,6 +405,8 @@ async def query_groq(question: str, context: str) -> str:
     system_prompt = """You are a helpful assistant. Use the provided context to answer questions accurately and concisely. 
 If the context doesn't contain enough information to answer the question, say so clearly. 
 Focus on being helpful and provide actionable insights when possible.
+MEDPEC format for general questions, for quantifiable questions, use the following format.
+For business oriented questions, use the following format bant-c.
 Always cite which document or source your information comes from when possible."""
 
     # Truncate context if too long (keeping some buffer for the question and system prompt)
@@ -488,20 +484,20 @@ def initialize_index() -> None:
     metadata = []
     logger.info("Initialized FAISS index")
 
-async def process_pdf_upload(file_path: Path, filename: str) -> int:
-    """Process uploaded PDF and add to vector index"""
+async def process_document_upload(file_path: Path, filename: str) -> int:
+    """Process uploaded document (PDF, DOCX, XLSX, XLS, PPTX, PPT) and add to vector index"""
     global faiss_index, chunks, metadata
     
     try:
         # Extract text
         text = extract_text_from_file(file_path)
         if not text or not text.strip():
-            raise HTTPException(status_code=400, detail="No text found in PDF")
+            raise HTTPException(status_code=400, detail="No text found in document")
         
         # Create chunks
         text_chunks = chunk_text(text)
         if not text_chunks:
-            raise HTTPException(status_code=400, detail="Failed to create chunks from PDF")
+            raise HTTPException(status_code=400, detail="Failed to create chunks from document")
         
         logger.info(f"Created {len(text_chunks)} chunks from {filename}")
         
@@ -536,7 +532,7 @@ async def process_pdf_upload(file_path: Path, filename: str) -> int:
         return len(text_chunks)
         
     except Exception as e:
-        logger.error(f"Error processing PDF {filename}: {e}")
+        logger.error(f"Error processing document {filename}: {e}")
         logger.error(f"Traceback: {traceback.format_exc()}")
         raise
 
@@ -585,7 +581,7 @@ async def health_check():
         raise HTTPException(status_code=400, detail="File too large (max 2000MB)")
     
     # Check if file already exists
-    file_path = PDFS_DIR / file.filename
+    file_path = DOC_DIR / file.filename
     if file_path.exists():
         raise HTTPException(status_code=409, detail="File already exists")
     
@@ -599,7 +595,7 @@ async def health_check():
             f.write(content)
         
         # Process PDF
-        chunks_added = await process_pdf_upload(file_path, file.filename)
+        chunks_added = await process_document_upload(file_path, file.filename)
         total_chunks = len(chunks)
         
         return UploadResponse(
@@ -724,9 +720,9 @@ async def clear_all_data():
         chunks.clear()
         metadata.clear()
         
-        # Clear PDF files
-        if PDFS_DIR.exists():
-            for file in PDFS_DIR.glob("*"):
+        # Clear document files
+        if DOC_DIR.exists():
+            for file in DOC_DIR.glob("*"):
                 if file.suffix.lower() in ALLOWED_EXTENSIONS:
                     try:
                         file.unlink()
@@ -747,7 +743,7 @@ async def delete_document(filename: str):
     """Delete a specific document"""
     global faiss_index, chunks, metadata
     
-    file_path = PDFS_DIR / filename
+    file_path = DOC_DIR / filename
     
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
@@ -895,15 +891,16 @@ async def delete_all_documents():
     global faiss_index, chunks, metadata
 
     try:
-        # Remove all PDF files
+        # Remove all document files
         deleted_files = []
-        if PDFS_DIR.exists():
-            for pdf_file in PDFS_DIR.glob("*.pdf"):
-                try:
-                    pdf_file.unlink()
-                    deleted_files.append(pdf_file.name)
-                except Exception as e:
-                    logger.warning(f"Failed to delete {pdf_file}: {e}")
+        if DOC_DIR.exists():
+            for file in DOC_DIR.glob("*"):
+                if file.suffix.lower() in ALLOWED_EXTENSIONS:
+                    try:
+                        file.unlink()
+                        deleted_files.append(file.name)
+                    except Exception as e:
+                        logger.warning(f"Failed to delete {file}: {e}")
 
         # Clear in-memory data
         if faiss_index is not None:
