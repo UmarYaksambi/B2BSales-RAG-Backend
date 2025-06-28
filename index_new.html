@@ -7,12 +7,15 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         :root {
             --primary: #6366f1;
             --primary-light: #8b5cf6;
             --secondary: #10b981;
             --danger: #ef4444;
+            --warning: #f59e0b;
+            --golden: #FFD700;
             --gray: #64748b;
             --gray-light: #f1f5f9;
             --gray-dark: #334155;
@@ -24,6 +27,7 @@
             --text-light: #64748b;
             --border: rgba(226, 232, 240, 0.8);
             --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            --sidebar-bg: rgba(255, 255, 255, 0.85);
         }
 
         * {
@@ -38,16 +42,22 @@
             color: var(--text);
             line-height: 1.6;
             min-height: 100vh;
+            overflow-x: hidden;
         }
 
         .container {
             max-width: 100vw;
             height: 100vh;
             display: grid;
-            grid-template-columns: 1fr 1fr 1fr 1fr;
+            grid-template-columns: 1fr 1fr 1fr 0.5fr; /* Adjusted for sidebar */
             grid-template-rows: auto 1fr;
             gap: 20px;
             padding: 20px;
+            transition: all 0.3s ease;
+        }
+
+        .sidebar-expanded .container {
+            grid-template-columns: 1fr 1fr 1fr 0.75fr; /* Expanded sidebar */
         }
 
         .header {
@@ -97,8 +107,9 @@
             color: var(--primary);
         }
 
-        .logo i {
-            font-size: 24px;
+        .logo img {
+            height: 32px;
+            width: auto;
         }
 
         .controls {
@@ -128,6 +139,12 @@
             background: rgba(16, 185, 129, 0.1);
             color: var(--secondary);
             border-color: rgba(16, 185, 129, 0.3);
+        }
+
+        .status.connecting {
+            background: rgba(59, 130, 246, 0.1);
+            color: #3b82f6;
+            border-color: rgba(59, 130, 246, 0.3);
         }
 
         .btn {
@@ -161,6 +178,16 @@
         }
 
         .btn-danger:hover {
+            transform: translateY(-2px);
+        }
+
+        .btn-warning {
+            background: linear-gradient(135deg, var(--warning), #f59e0b);
+            color: white;
+            box-shadow: var(--shadow-lg);
+        }
+
+        .btn-warning:hover {
             transform: translateY(-2px);
         }
 
@@ -319,6 +346,30 @@
             transform: translateY(-2px);
         }
 
+        .golden-question {
+            background: linear-gradient(135deg, rgba(255, 215, 0, 0.1), rgba(255, 215, 0, 0.3));
+            border: 1px solid rgba(255, 215, 0, 0.5);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .golden-question::before {
+            content: "🌟 GOLDEN QUESTION";
+            position: absolute;
+            top: 0;
+            right: 0;
+            background: var(--golden);
+            color: var(--black);
+            font-size: 10px;
+            font-weight: bold;
+            padding: 2px 8px;
+            border-radius: 0 0 0 8px;
+        }
+
+        .golden-question:hover {
+            background: linear-gradient(135deg, rgba(255, 215, 0, 0.3), rgba(255, 215, 0, 0.5));
+        }
+
         /* Q&A Chat Styles */
         .chat-container {
             display: flex;
@@ -447,7 +498,7 @@
 
         .pdf-status.processing {
             background: rgba(59, 130, 246, 0.1);
-            color: var(--info);
+            color: #3b82f6;
         }
 
         .pdf-status.success {
@@ -492,14 +543,223 @@
             color: var(--text);
         }
 
+        /* Auto Q&A Split Layout */
+        .auto-qa-container {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+        }
+
+        .qa-top {
+            flex: 1;
+            overflow-y: auto;
+            padding-bottom: 16px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .qa-bottom {
+            flex: 1;
+            overflow-y: auto;
+            padding-top: 16px;
+        }
+
+        .followup-title {
+            font-weight: 600;
+            margin-bottom: 12px;
+            color: var(--primary);
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .followup-item {
+            padding: 10px 12px;
+            margin-bottom: 8px;
+            border-radius: 8px;
+            background: var(--gray-light);
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-size: 13px;
+        }
+
+        .followup-item:hover {
+            background: var(--primary);
+            color: white;
+        }
+
+        /* Sidebar Styles */
+        .sidebar {
+            grid-column: 4;
+            grid-row: 2;
+            background: var(--sidebar-bg);
+            backdrop-filter: blur(20px);
+            border-radius: 16px;
+            box-shadow: var(--shadow-lg);
+            border: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: all 0.3s ease;
+        }
+
+        .sidebar-header {
+            padding: 20px 24px;
+            border-bottom: 1px solid var(--border);
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            color: white;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .sidebar-title {
+            font-weight: 600;
+            font-size: 16px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .sidebar-toggle {
+            background: none;
+            border: none;
+            color: white;
+            cursor: pointer;
+            font-size: 16px;
+        }
+
+        .sidebar-content {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .sidebar-section {
+            background: var(--white);
+            border-radius: 12px;
+            padding: 16px;
+            box-shadow: var(--shadow-lg);
+        }
+
+        .participant-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .participant-icon {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-weight: bold;
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+        }
+
+        .participant-details {
+            flex: 1;
+        }
+
+        .participant-name {
+            font-weight: 600;
+            font-size: 14px;
+        }
+
+        .participant-sentiment {
+            font-size: 12px;
+            color: var(--gray);
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .sentiment-positive {
+            color: var(--secondary);
+        }
+
+        .sentiment-negative {
+            color: var(--danger);
+        }
+
+        .sentiment-neutral {
+            color: var(--gray);
+        }
+
+        .participant-expectation {
+            font-size: 12px;
+            color: var(--text-light);
+            margin-top: 4px;
+        }
+
+        .chart-container {
+            height: 200px;
+            margin-top: 16px;
+        }
+
+        .action-item {
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+        }
+
+        .action-item:last-child {
+            border-bottom: none;
+        }
+
+        .action-checkbox {
+            margin-top: 2px;
+        }
+
+        .action-text {
+            flex: 1;
+            font-size: 13px;
+        }
+
+        .sidebar-footer {
+            padding: 16px;
+            border-top: 1px solid var(--border);
+            display: flex;
+            justify-content: center;
+        }
+
+        .download-btn {
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            color: white;
+            border: none;
+            padding: 10px 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            transition: all 0.3s ease;
+        }
+
+        .download-btn:hover {
+            transform: translateY(-2px);
+        }
+
         /* Responsive */
         @media (max-width: 1400px) {
             .container {
                 grid-template-columns: 1fr 1fr 1fr;
             }
             
-            .section:nth-child(5) {
+            .sidebar {
                 grid-column: 1 / -1;
+                grid-row: auto;
             }
         }
 
@@ -548,7 +808,7 @@
         <!-- Header -->
         <div class="header">
             <div class="logo">
-                <i class="fas fa-robot"></i>
+                <img src="logo.jpg" alt="AI Meeting Assistant Logo">
                 <span>AI Meeting Assistant</span>
             </div>
             <div class="meeting-input">
@@ -565,7 +825,7 @@
                 <button class="btn btn-primary" id="testApiBtn">
                     <i class="fas fa-flask"></i> Test API
                 </button>
-                <button class="btn" id="demoBtn" style="background: linear-gradient(135deg, #f59e0b, #fbbf24); color: white;">
+                <button class="btn btn-warning" id="demoBtn">
                     <i class="fas fa-play-circle"></i> Demo Mode
                 </button>
                 <button class="btn btn-primary" id="startBtn" disabled>
@@ -609,7 +869,7 @@
                 <!-- PDF Upload -->
                 <div class="pdf-upload" onclick="document.getElementById('pdfInput').click()">
                     <i class="fas fa-file-pdf" style="font-size: 24px; color: var(--primary); margin-bottom: 8px;"></i>
-                    <div>Upload Kore.ai PDFs for Enhanced Q&A</div>
+                    <div>Upload PDFs for Enhanced Q&A</div>
                     <div class="pdf-status" id="pdfStatus">No PDFs uploaded</div>
                     <input type="file" id="pdfInput" accept=".pdf" multiple>
                 </div>
@@ -641,7 +901,7 @@
                 <div class="chat-container">
                     <div class="chat-messages" id="manualChatMessages">
                         <div class="chat-message chat-answer">
-                            <div>💬 Ask me anything about the meeting or Kore.ai! I'll search PDFs first, then use my knowledge.</div>
+                            <div>💬 Ask me anything about the meeting or documents! I'll search PDFs first, then use my knowledge.</div>
                         </div>
                     </div>
                     <div class="chat-input-container">
@@ -654,7 +914,7 @@
             </div>
         </div>
 
-        <!-- Section 4: Auto-Detected Questions -->
+        <!-- Section 4: Auto-Detected Q&A -->
         <div class="section">
             <div class="section-header">
                 <div class="section-title">
@@ -662,929 +922,940 @@
                 </div>
             </div>
             <div class="section-content">
-                <div class="chat-container">
-                    <div class="chat-messages" id="autoChatMessages">
+                <div class="auto-qa-container">
+                    <div class="qa-top" id="autoQaTop">
                         <div class="chat-message chat-answer">
                             <div>🤖 Questions detected from the meeting transcript will appear here with automatic answers!</div>
+                        </div>
+                    </div>
+                    <div class="qa-bottom" id="autoQaBottom">
+                        <div class="followup-title">
+                            <i class="fas fa-arrow-turn-down"></i> Follow-up Questions
+                        </div>
+                        <div id="followupQuestions">
+                            <div class="followup-item">Auto-detected questions will generate follow-ups here...</div>
                         </div>
                     </div>
                 </div>
             </div>
         </div>
+
+        <!-- Sidebar: Meeting Insights -->
+        <div class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <div class="sidebar-title">
+                    <i class="fas fa-chart-pie"></i> Meeting Insights
+                </div>
+                <button class="sidebar-toggle" id="sidebarToggle">
+                    <i class="fas fa-chevron-right"></i>
+                </button>
+            </div>
+            <div class="sidebar-content">
+                <div class="sidebar-section">
+                    <h3><i class="fas fa-users"></i> Participants</h3>
+                    <div id="participantsList">
+                        <div class="participant-item">
+                            <div class="participant-icon">?</div>
+                            <div class="participant-details">
+                                <div class="participant-name">No participants yet</div>
+                                <div class="participant-sentiment sentiment-neutral">
+                                    <i class="fas fa-circle"></i> Neutral
+                                </div>
+                                <div class="participant-expectation">Start meeting to analyze expectations</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="sidebar-section">
+                    <h3><i class="fas fa-chart-line"></i> Sentiment Analysis</h3>
+                    <div class="chart-container">
+                        <canvas id="sentimentChart"></canvas>
+                    </div>
+                </div>
+
+                <div class="sidebar-section">
+                    <h3><i class="fas fa-tasks"></i> Action Items</h3>
+                    <div id="actionItems">
+                        <div class="action-item">
+                            <input type="checkbox" class="action-checkbox" disabled>
+                            <div class="action-text">Meeting action items will appear here</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="sidebar-footer">
+                <button class="download-btn" id="downloadReportBtn" disabled>
+                    <i class="fas fa-file-pdf"></i> Download Meeting Report
+                </button>
+            </div>
+        </div>
     </div>
 
     <script>
-        // Configuration - Hardcoded API Keys
-        const CONFIG = {
-            VEXA_API_KEY: 'DsP7uo5cbu7u3dWwdu3XJgh8qIGv9ztdqhvBXktw',
-            GROQ_API_KEY: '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',
-            VEXA_BASE_URL: 'https://gateway.dev.vexa.ai',
-            GROQ_API_URL: 'https://api.groq.com/openai/v1/chat/completions',
-            GROQ_MODEL: 'llama3-70b-8192',
-            MEETING_PLATFORM: 'google_meet',
-            MEETING_ID: null, // Will be extracted from URL
-            POLL_INTERVAL: 3000,
-            QUESTION_INTERVAL: 30000
-        };
 
-        // State
-        let meetingActive = false;
-        let isDemoMode = false;
-        let transcriptData = [];
-        let processedTranscripts = new Set(); // Track processed transcripts to avoid duplicates
-        let contextData = '';
-        let uploadedPDFs = [];
-        let pdfContent = '';
-        let transcriptInterval, questionInterval;
-        let lastSpeaker = null; // Track last speaker for bubble grouping
-        let lastMessageElement = null; // Track last message element
+    // Configuration
+    const CONFIG = {
+        API_BASE_URL: 'http://localhost:8000', // FastAPI backend
+        GROQ_API_KEY: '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', // Your Groq API key
+        GROQ_API_URL: 'https://api.groq.com/openai/v1/chat/completions',
+        GROQ_MODEL: 'llama3-70b-8192',
+        MEETING_PLATFORM: 'google_meet',
+        MEETING_ID: null,
+        POLL_INTERVAL: 3000,
+        QUESTION_INTERVAL: 30000
+    };
 
-        // Question Detection State
-        let questionBuffer = '';
-        let questionTimeout = null;
-        let lastQuestionSpeaker = null;
-        let pendingQuestions = new Map(); // Track pending questions by speaker
+    // State
+    let meetingActive = false;
+    let isDemoMode = false;
+    let transcriptData = [];
+    let processedTranscripts = new Set();
+    let contextData = '';
+    let uploadedPDFs = [];
+    let pdfContent = '';
+    let transcriptInterval, questionInterval;
+    let lastSpeaker = null;
+    let lastMessageElement = null;
+    let sentimentChart = null;
+    let participants = {};
+    let actionItems = [];
+    let meetingSummary = '';
+    let goldenQuestion = null;
 
-        // DOM Elements
-        const startBtn = document.getElementById('startBtn');
-        const stopBtn = document.getElementById('stopBtn');
-        const testApiBtn = document.getElementById('testApiBtn');
-        const demoBtn = document.getElementById('demoBtn');
-        const extractBtn = document.getElementById('extractBtn');
-        const meetingStatus = document.getElementById('meetingStatus');
-        const meetingLinkInput = document.getElementById('meetingLinkInput');
-        const transcriptContainer = document.getElementById('transcriptContainer');
-        const contextContent = document.getElementById('contextContent');
-        const suggestedQuestions = document.getElementById('suggestedQuestions');
-        const manualChatMessages = document.getElementById('manualChatMessages');
-        const autoChatMessages = document.getElementById('autoChatMessages');
-        const manualChatInput = document.getElementById('manualChatInput');
-        const manualChatSend = document.getElementById('manualChatSend');
-        const pdfInput = document.getElementById('pdfInput');
-        const pdfStatus = document.getElementById('pdfStatus');
+    // Question Detection State
+    let questionBuffer = '';
+    let questionTimeout = null;
+    let lastQuestionSpeaker = null;
+    let pendingQuestions = new Map();
 
-        // Event Listeners
-        startBtn.addEventListener('click', startMeeting);
-        stopBtn.addEventListener('click', stopMeeting);
-        testApiBtn.addEventListener('click', testApiConnection);
-        demoBtn.addEventListener('click', startDemoMode);
-        extractBtn.addEventListener('click', extractMeetingId);
-        manualChatSend.addEventListener('click', sendManualQuestion);
-        manualChatInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') sendManualQuestion();
-        });
-        meetingLinkInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') extractMeetingId();
-        });
-        pdfInput.addEventListener('change', handlePDFUpload);
+    // DOM Elements
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const testApiBtn = document.getElementById('testApiBtn');
+    const demoBtn = document.getElementById('demoBtn');
+    const extractBtn = document.getElementById('extractBtn');
+    const meetingStatus = document.getElementById('meetingStatus');
+    const meetingLinkInput = document.getElementById('meetingLinkInput');
+    const transcriptContainer = document.getElementById('transcriptContainer');
+    const contextContent = document.getElementById('contextContent');
+    const suggestedQuestions = document.getElementById('suggestedQuestions');
+    const manualChatMessages = document.getElementById('manualChatMessages');
+    const autoQaTop = document.getElementById('autoQaTop');
+    const autoQaBottom = document.getElementById('autoQaBottom');
+    const manualChatInput = document.getElementById('manualChatInput');
+    const manualChatSend = document.getElementById('manualChatSend');
+    const pdfInput = document.getElementById('pdfInput');
+    const pdfStatus = document.getElementById('pdfStatus');
+    const followupQuestions = document.getElementById('followupQuestions');
+    const participantsList = document.getElementById('participantsList');
+    const actionItemsList = document.getElementById('actionItems');
+    const downloadReportBtn = document.getElementById('downloadReportBtn');
+    const sidebar = document.getElementById('sidebar');
+    const sidebarToggle = document.getElementById('sidebarToggle');
+    const sentimentChartCtx = document.getElementById('sentimentChart');
 
-        // Demo Mode (for testing without API)
-        function startDemoMode() {
-            alert('🎭 Starting Demo Mode!\n\nThis will simulate a meeting with fake transcript data so you can test the AI features without needing API access.');
-            
-            meetingActive = true;
-            isDemoMode = true;
-            startBtn.disabled = true;
-            demoBtn.disabled = true;
-            stopBtn.disabled = false;
-            updateStatus('Demo Meeting Active', 'active');
-            
-            // Clear transcript
-            transcriptContainer.innerHTML = '';
-            transcriptData = [];
-            processedTranscripts.clear();
-            lastSpeaker = null;
-            lastMessageElement = null;
-            
-            // Demo transcript data
-            const demoMessages = [
-                { speaker: 'John', text: 'Good morning everyone, thanks for joining our product strategy meeting.', time: 1 },
-                { speaker: 'John', text: 'Today we will discuss our AI roadmap and market positioning.', time: 2 },
-                { speaker: 'Sarah', text: 'Hi John! I have the latest market analysis ready to share.', time: 3 },
-                { speaker: 'Mike', text: 'Great! I also prepared the technical feasibility report for the new AI features.', time: 4 },
-                { speaker: 'John', text: 'Perfect. Sarah, could you start with the market insights?', time: 5 },
-                { speaker: 'John', text: 'What are customers asking for exactly?', time: 6 },
-                { speaker: 'Sarah', text: 'Based on our surveys, 85% of customers want better AI-powered automation.', time: 7 },
-                { speaker: 'Sarah', text: 'They specifically mentioned wanting smart meeting assistants.', time: 8 },
-                { speaker: 'Mike', text: 'That aligns with our technical roadmap.', time: 9 },
-                { speaker: 'Mike', text: 'We can implement conversational AI using GROQ and transcription via Vexa.ai.', time: 10 },
-                { speaker: 'John', text: 'How long would the development timeline be for a minimum viable product?', time: 11 },
-                { speaker: 'Mike', text: 'I estimate 3-4 months for core features: transcript capture, context summarization, and Q&A capabilities.', time: 12 },
-                { speaker: 'Sarah', text: 'What about the pricing strategy?', time: 13 },
-                { speaker: 'Sarah', text: 'How should we position this against competitors?', time: 14 },
-                { speaker: 'John', text: 'Good question. Let me research what similar AI meeting tools are charging in the market.', time: 15 }
-            ];
-            
-            // Simulate real-time transcript
-            let messageIndex = 0;
-            const demoInterval = setInterval(() => {
-                if (messageIndex >= demoMessages.length) {
-                    clearInterval(demoInterval);
-                    // Start generating questions after transcript
-                    generateQuestions();
-                    questionInterval = setInterval(generateQuestions, CONFIG.QUESTION_INTERVAL);
-                    return;
-                }
-                
-                const msg = demoMessages[messageIndex];
-                const segment = {
-                    speaker: msg.speaker,
-                    text: msg.text,
-                    start_time: Date.now() / 1000 - (15 - msg.time)
-                };
-                
-                addTranscriptMessage(segment);
-                transcriptData.push(segment);
-                
-                // Check for questions with debouncing
-                if (isQuestion(segment.text)) {
-                    handleQuestionDetection(segment.speaker, segment.text);
-                }
-                
-                messageIndex++;
-                
-                // Update context after a few messages
-                if (messageIndex % 3 === 0) {
-                    updateContext();
-                }
-            }, 1500); // Add message every 1.5 seconds
-            
-            console.log('Demo mode started');
-        }
-
-        // Test API Connection
-        async function testApiConnection() {
-            try {
-                testApiBtn.disabled = true;
-                testApiBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Testing...';
-                updateStatus('Testing API...', 'connecting');
-
-                console.log('Testing Vexa.ai API connection...');
-                console.log('API Key:', CONFIG.VEXA_API_KEY.substring(0, 10) + '...');
-                console.log('Base URL:', CONFIG.VEXA_BASE_URL);
-
-                // Test with a simple GET request first
-                const testResponse = await fetch(`${CONFIG.VEXA_BASE_URL}/bots`, {
-                    method: 'GET',
-                    headers: {
-                        'X-API-Key': CONFIG.VEXA_API_KEY
-                    }
-                });
-
-                console.log('Test response status:', testResponse.status);
-                
-                if (testResponse.ok) {
-                    const data = await testResponse.text();
-                    console.log('Test response data:', data);
-                    alert('✅ API Connection Successful!\nYou can now start meetings.');
-                    updateStatus('API Connected', 'active');
-                } else {
-                    const errorText = await testResponse.text();
-                    console.error('Test API Error:', errorText);
-                    alert(`❌ API Connection Failed!\nStatus: ${testResponse.status}\nError: ${errorText}`);
-                    updateStatus('API Test Failed', 'inactive');
-                }
-            } catch (error) {
-                console.error('Test API Error:', error);
-                if (error.name === 'TypeError' && error.message.includes('fetch')) {
-                    alert(`❌ Network Error!\nThis might be a CORS issue or network connectivity problem.\nError: ${error.message}\n\nTry:\n1. Check your internet connection\n2. Run from a web server (not file://)\n3. Check if the API endpoint is correct`);
-                } else {
-                    alert(`❌ API Test Error: ${error.message}`);
-                }
-                updateStatus('Network Error', 'inactive');
-            } finally {
-                testApiBtn.disabled = false;
-                testApiBtn.innerHTML = '<i class="fas fa-flask"></i> Test API';
-            }
-        }
-
-        // Extract Meeting ID from Google Meet URL
-        function extractMeetingId() {
-            const url = meetingLinkInput.value.trim();
-            if (!url) {
-                alert('Please enter a Google Meet link');
-                return;
-            }
-
-            // Extract meeting ID from Google Meet URL pattern
-            const match = url.match(/https?:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i);
-            if (match && match[1]) {
-                CONFIG.MEETING_ID = match[1];
-                startBtn.disabled = false;
-                updateStatus(`Ready to join: ${CONFIG.MEETING_ID}`, 'inactive');
-                extractBtn.innerHTML = '<i class="fas fa-check"></i> Ready';
-                extractBtn.disabled = true;
-                console.log('Meeting ID extracted:', CONFIG.MEETING_ID);
-            } else {
-                alert('Invalid Google Meet URL. Please use format: https://meet.google.com/abc-def-ghi');
-            }
-        }
-
-        // Start Meeting
-        async function startMeeting() {
-            if (!CONFIG.MEETING_ID) {
-                alert('Please extract meeting ID first');
-                return;
-            }
-            try {
-                startBtn.disabled = true;
-                updateStatus('Connecting...', 'connecting');
-
-                // Start Vexa.ai bot
-                const response = await fetch(`${CONFIG.VEXA_BASE_URL}/bots`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-API-Key': CONFIG.VEXA_API_KEY
-                    },
-                    body: JSON.stringify({
-                        platform: CONFIG.MEETING_PLATFORM,
-                        native_meeting_id: CONFIG.MEETING_ID,
-                        bot_name: 'AI Assistant'
-                    })
-                });
-
-                if (!response.ok) {
-                    throw new Error('Failed to start meeting');
-                }
-
-                meetingActive = true;
-                isDemoMode = false;
-                startBtn.disabled = true;
-                demoBtn.disabled = true;
-                stopBtn.disabled = false;
-                updateStatus('Meeting Active', 'active');
-
-                // Clear transcript
-                transcriptContainer.innerHTML = '';
-                transcriptData = [];
-                processedTranscripts.clear();
-                lastSpeaker = null;
-                lastMessageElement = null;
-
-                // Start polling
-                transcriptInterval = setInterval(fetchTranscript, CONFIG.POLL_INTERVAL);
-                questionInterval = setInterval(generateQuestions, CONFIG.QUESTION_INTERVAL);
-
-                console.log('Meeting started successfully');
-            } catch (error) {
-                console.error('Error starting meeting:', error);
-                alert('Failed to start meeting: ' + error.message);
-                startBtn.disabled = false;
-                updateStatus('Connection Failed', 'inactive');
-            }
-        }
-
-        // Stop Meeting
-        async function stopMeeting() {
-            try {
-                updateStatus('Ending...', 'connecting');
-
-                // Only call API if not in demo mode
-                if (CONFIG.MEETING_ID && !isDemoMode) {
-                    const response = await fetch(`${CONFIG.VEXA_BASE_URL}/bots/${CONFIG.MEETING_PLATFORM}/${CONFIG.MEETING_ID}`, {
-                        method: 'DELETE',
-                        headers: {
-                            'X-API-Key': CONFIG.VEXA_API_KEY
+    // Initialize Chart
+    function initializeChart() {
+        sentimentChart = new Chart(sentimentChartCtx, {
+            type: 'doughnut',
+            data: {
+                labels: ['Positive', 'Neutral', 'Negative'],
+                datasets: [{
+                    data: [0, 0, 0],
+                    backgroundColor: [
+                        '#10B981',
+                        '#64748B',
+                        '#EF4444'
+                    ],
+                    borderWidth: 0
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: {
+                            boxWidth: 12,
+                            padding: 20
                         }
-                    });
-
-                    if (!response.ok) {
-                        throw new Error('Failed to stop meeting');
                     }
-                }
-
-                meetingActive = false;
-                isDemoMode = false;
-                startBtn.disabled = false;
-                demoBtn.disabled = false;
-                stopBtn.disabled = true;
-                updateStatus('Meeting Ended', 'inactive');
-
-                clearInterval(transcriptInterval);
-                clearInterval(questionInterval);
-
-                console.log('Meeting stopped successfully');
-            } catch (error) {
-                console.error('Error stopping meeting:', error);
-                alert('Failed to stop meeting: ' + error.message);
+                },
+                cutout: '70%'
             }
+        });
+    }
+
+    // Event Listeners
+    startBtn.addEventListener('click', startMeeting);
+    stopBtn.addEventListener('click', stopMeeting);
+    testApiBtn.addEventListener('click', testApiConnection);
+    demoBtn.addEventListener('click', startDemoMode);
+    extractBtn.addEventListener('click', extractMeetingId);
+    manualChatSend.addEventListener('click', sendManualQuestion);
+    manualChatInput.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') sendManualQuestion();
+    });
+    meetingLinkInput.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') extractMeetingId();
+    });
+    pdfInput.addEventListener('change', handlePDFUpload);
+    downloadReportBtn.addEventListener('click', downloadMeetingReport);
+    sidebarToggle.addEventListener('click', toggleSidebar);
+
+    // Initialize
+    document.addEventListener('DOMContentLoaded', function() {
+        initializeChart();
+        console.log('AI Meeting Assistant initialized');
+    });
+
+    // Sidebar Toggle
+    function toggleSidebar() {
+        document.body.classList.toggle('sidebar-expanded');
+        const icon = sidebarToggle.querySelector('i');
+        if (document.body.classList.contains('sidebar-expanded')) {
+            icon.classList.remove('fa-chevron-right');
+            icon.classList.add('fa-chevron-left');
+        } else {
+            icon.classList.remove('fa-chevron-left');
+            icon.classList.add('fa-chevron-right');
+        }
+    }
+
+    // Demo Mode (for testing without API)
+    function startDemoMode() {
+        alert('🎭 Starting Demo Mode!\n\nThis will simulate a meeting with fake transcript data so you can test the AI features.');
+        
+        meetingActive = true;
+        isDemoMode = true;
+        startBtn.disabled = true;
+        demoBtn.disabled = true;
+        stopBtn.disabled = false;
+        updateStatus('Demo Meeting Active', 'active');
+        
+        // Clear transcript
+        transcriptContainer.innerHTML = '';
+        transcriptData = [];
+        processedTranscripts.clear();
+        lastSpeaker = null;
+        lastMessageElement = null;
+        
+        // Demo transcript data
+        const demoMessages = [
+            { speaker: 'John', text: 'Good morning everyone, thanks for joining our product strategy meeting.', time: 1 },
+            { speaker: 'John', text: 'Today we will discuss our AI roadmap and market positioning.', time: 2 },
+            { speaker: 'Sarah', text: 'Hi John! I have the latest market analysis ready to share.', time: 3 },
+            { speaker: 'Mike', text: 'Great! I also prepared the technical feasibility report for the new AI features.', time: 4 },
+            { speaker: 'John', text: 'Perfect. Sarah, could you start with the market analysis?', time: 5 },
+            { speaker: 'Sarah', text: 'Sure! Our research shows a 35% increase in demand for AI-powered sales tools in Q2.', time: 6 },
+            { speaker: 'Sarah', text: 'The main competitors are focusing on predictive analytics and automated follow-ups.', time: 7 },
+            { speaker: 'Mike', text: 'That aligns with what we\'re seeing in the tech space. Our engineers have identified three key areas for improvement in our current system.', time: 8 },
+            { speaker: 'John', text: 'What are the main technical challenges we should be aware of?', time: 9 },
+            { speaker: 'Mike', text: 'The biggest challenge is integrating real-time data processing with our existing CRM infrastructure.', time: 10 },
+            { speaker: 'Sarah', text: 'From a sales perspective, our customers are asking for better lead scoring and automated meeting summaries.', time: 11 },
+            { speaker: 'John', text: 'Those are excellent points. Let me summarize what I\'m hearing: we need to prioritize real-time data integration and enhanced lead scoring.', time: 12 },
+            { speaker: 'John', text: 'Action items: 1) Mike will prepare a technical proposal for the real-time integration. 2) Sarah will gather more detailed customer requirements for lead scoring.', time: 13 },
+            { speaker: 'Sarah', text: 'I can have that by next Tuesday.', time: 14 },
+            { speaker: 'Mike', text: 'I\'ll aim to have the technical proposal ready by Wednesday.', time: 15 },
+            { speaker: 'John', text: 'Great. Let\'s schedule a follow-up for Thursday to review both deliverables.', time: 16 }
+        ];
+
+        // Process demo messages with delay
+        demoMessages.forEach((msg, index) => {
+            setTimeout(() => {
+                processTranscriptMessage(msg);
+                
+                // Generate questions after all messages are processed
+                if (index === demoMessages.length - 1) {
+                    setTimeout(() => {
+                        generateQuestionsFromContext();
+                        generateMeetingInsights();
+                    }, 1000);
+                }
+            }, index * 1500);
+        });
+    }
+
+    // Extract Meeting ID from URL
+    function extractMeetingId() {
+        const url = meetingLinkInput.value.trim();
+        if (!url) {
+            alert('Please enter a meeting URL');
+            return;
         }
 
-        // Update Status
-        function updateStatus(text, type) {
-            meetingStatus.innerHTML = `<i class="fas fa-circle"></i> <span>${text}</span>`;
-            meetingStatus.className = `status ${type}`;
+        let meetingId = '';
+        if (url.includes('meet.google.com')) {
+            // Google Meet URL format: https://meet.google.com/abc-def-ghi
+            const parts = url.split('/');
+            meetingId = parts[parts.length - 1];
+        } else {
+            alert('Only Google Meet links are currently supported');
+            return;
         }
 
-        // Fetch Transcript with Enhanced Deduplication
-        async function fetchTranscript() {
-            if (!meetingActive) return;
+        if (meetingId) {
+            CONFIG.MEETING_ID = meetingId;
+            meetingLinkInput.value = meetingId;
+            startBtn.disabled = false;
+            updateStatus('Meeting ID extracted', 'connecting');
+        } else {
+            alert('Could not extract meeting ID from the URL');
+        }
+    }
 
-            try {
-                console.log('Fetching transcript for meeting:', CONFIG.MEETING_ID);
-                
-                const response = await fetch(`${CONFIG.VEXA_BASE_URL}/transcripts/${CONFIG.MEETING_PLATFORM}/${CONFIG.MEETING_ID}`, {
-                    headers: {
-                        'X-API-Key': CONFIG.VEXA_API_KEY
-                    }
-                });
+    // Update Status Indicator
+    function updateStatus(text, status) {
+        meetingStatus.querySelector('span').textContent = text;
+        meetingStatus.className = `status ${status}`;
+    }
 
-                console.log('Transcript response status:', response.status);
-
-                if (!response.ok) {
-                    const errorText = await response.text();
-                    console.error('Transcript fetch error:', errorText);
-                    return;
-                }
-
-                const data = await response.json();
-                console.log('Transcript data received:', data);
-                
-                const segments = Array.isArray(data) ? data : (data.segments || []);
-
-                // Enhanced filtering and deduplication
-                const newSegments = segments.filter(segment => {
-                    if (!segment.text || !segment.text.trim()) return false;
-                    
-                    // Create unique identifier for segment
-                    const segmentId = `${segment.speaker}-${segment.text.trim()}-${Math.floor(segment.start_time || 0)}`;
-                    
-                    // Skip if already processed
-                    if (processedTranscripts.has(segmentId)) return false;
-                    
-                    // Filter out very short or nonsensical text
-                    const text = segment.text.trim();
-                    if (text.length < 3) return false;
-                    
-                    // Filter out common filler words/phrases that appear repeatedly
-                    const fillerPhrases = ['thank you', 'okay', 'yeah', 'yes', 'no', 'hello', 'hi'];
-                    if (fillerPhrases.includes(text.toLowerCase()) && 
-                        transcriptData.some(t => t.text && t.text.toLowerCase() === text.toLowerCase())) {
-                        return false;
-                    }
-                    
-                    processedTranscripts.add(segmentId);
-                    return true;
-                });
-
-                if (newSegments.length > 0) {
-                    console.log('Processing', newSegments.length, 'new unique segments');
-                }
-                
-                newSegments.forEach(segment => {
-                    addTranscriptMessage(segment);
-                    transcriptData.push(segment);
-
-                    // Check for questions with improved detection
-                    if (isQuestion(segment.text)) {
-                        handleQuestionDetection(segment.speaker, segment.text);
-                    }
-                });
-
-                // Update context if we have new data
-                if (newSegments.length > 0) {
-                    updateContext();
-                }
-            } catch (error) {
-                console.error('Error fetching transcript:', error);
-            }
+    // Start Meeting
+    function startMeeting() {
+        if (!CONFIG.MEETING_ID) {
+            alert('Please enter a meeting link first');
+            return;
         }
 
-        // Enhanced Question Detection with Debouncing
-        function handleQuestionDetection(speaker, text) {
-            const questionKey = speaker || 'unknown';
+        meetingActive = true;
+        startBtn.disabled = true;
+        demoBtn.disabled = true;
+        stopBtn.disabled = false;
+        updateStatus('Meeting Active', 'active');
+
+        // Clear previous data
+        transcriptContainer.innerHTML = '';
+        transcriptData = [];
+        processedTranscripts.clear();
+        lastSpeaker = null;
+        lastMessageElement = null;
+        contextData = '';
+        participants = {};
+        actionItems = [];
+        meetingSummary = '';
+        goldenQuestion = null;
+
+        // Start polling for transcript updates
+        transcriptInterval = setInterval(fetchTranscript, CONFIG.POLL_INTERVAL);
+        questionInterval = setInterval(generateQuestionsFromContext, CONFIG.QUESTION_INTERVAL);
+
+        // Initial fetch
+        fetchTranscript();
+    }
+
+    // Stop Meeting
+    function stopMeeting() {
+        meetingActive = false;
+        isDemoMode = false;
+        startBtn.disabled = false;
+        demoBtn.disabled = false;
+        stopBtn.disabled = true;
+        updateStatus('Not Connected', 'inactive');
+
+        clearInterval(transcriptInterval);
+        clearInterval(questionInterval);
+
+        // Generate final meeting insights
+        generateMeetingInsights();
+        downloadReportBtn.disabled = false;
+    }
+
+    // Test API Connection
+    async function testApiConnection() {
+        try {
+            updateStatus('Testing API...', 'connecting');
             
-            // Clear any existing timeout for this speaker
-            if (pendingQuestions.has(questionKey)) {
-                clearTimeout(pendingQuestions.get(questionKey).timeout);
-            }
+            const response = await fetch(`${CONFIG.API_BASE_URL}/health`, {
+                method: 'GET',
+                headers: {
+                    'Content-Type': 'application/json'
+                }
+            });
+
+            if (!response.ok) throw new Error('API not responding');
+
+            const data = await response.json();
+            alert(`✅ API Connection Successful!\n\nStatus: ${data.status}\nModel: ${data.embedding_model}\nDocuments: ${data.total_documents}\nChunks: ${data.total_chunks}`);
+            updateStatus('API Connected', 'active');
+        } catch (error) {
+            alert(`❌ API Connection Failed: ${error.message}`);
+            updateStatus('API Error', 'inactive');
+        }
+    }
+
+    // Fetch Transcript (simulated for demo)
+    async function fetchTranscript() {
+        if (isDemoMode) return; // Demo mode handles its own transcript
+
+        try {
+            const response = await fetch(`${CONFIG.API_BASE_URL}/transcript`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    meeting_id: CONFIG.MEETING_ID,
+                    platform: CONFIG.MEETING_PLATFORM
+                })
+            });
+
+            if (!response.ok) throw new Error('Failed to fetch transcript');
+
+            const data = await response.json();
             
-            // Set new timeout to wait for complete question
-            const timeout = setTimeout(() => {
-                // Process the complete question after delay
-                askAutoQuestion(text, speaker);
-                pendingQuestions.delete(questionKey);
-            }, 3000); // Wait 3 seconds for question completion
+            // Process new messages
+            data.messages.forEach(msg => {
+                if (!processedTranscripts.has(msg.id)) {
+                    processTranscriptMessage(msg);
+                    processedTranscripts.add(msg.id);
+                }
+            });
+
+            // Update context window
+            updateContextWindow();
+
+        } catch (error) {
+            console.error('Error fetching transcript:', error);
+        }
+    }
+
+    // Process Transcript Message
+    function processTranscriptMessage(msg) {
+        // Add to transcript data
+        transcriptData.push(msg);
+        
+        // Update participants
+        if (!participants[msg.speaker]) {
+            participants[msg.speaker] = {
+                name: msg.speaker,
+                sentiment: 'neutral',
+                expectation: '',
+                messageCount: 0
+            };
+        }
+        participants[msg.speaker].messageCount++;
+        
+        // Create or update message element
+        let messageElement;
+        
+        if (lastSpeaker === msg.speaker && lastMessageElement) {
+            // Append to last message if same speaker
+            const messageText = lastMessageElement.querySelector('.message-text');
+            messageText.textContent += '\n' + msg.text;
+        } else {
+            // Create new message element
+            messageElement = document.createElement('div');
+            messageElement.className = 'message';
             
-            // Store pending question with timeout
-            pendingQuestions.set(questionKey, {
-                text: text,
-                timeout: timeout,
-                speaker: speaker
+            const messageHeader = document.createElement('div');
+            messageHeader.className = 'message-header';
+            
+            const speakerIcon = document.createElement('div');
+            speakerIcon.className = 'speaker-icon';
+            speakerIcon.textContent = msg.speaker.charAt(0).toUpperCase();
+            
+            const speakerName = document.createElement('span');
+            speakerName.className = 'speaker-name';
+            speakerName.textContent = msg.speaker;
+            
+            const messageTime = document.createElement('span');
+            messageTime.className = 'message-time';
+            messageTime.textContent = formatTime(msg.time || Date.now());
+            
+            const messageText = document.createElement('div');
+            messageText.className = 'message-text';
+            messageText.textContent = msg.text;
+            
+            messageHeader.appendChild(speakerIcon);
+            messageHeader.appendChild(speakerName);
+            messageHeader.appendChild(messageTime);
+            
+            messageElement.appendChild(messageHeader);
+            messageElement.appendChild(messageText);
+            
+            transcriptContainer.appendChild(messageElement);
+            
+            // Scroll to bottom
+            messageElement.scrollIntoView({ behavior: 'smooth' });
+            
+            lastMessageElement = messageElement;
+            lastSpeaker = msg.speaker;
+        }
+        
+        // Check for questions
+        detectQuestions(msg);
+    }
+
+    // Format Time
+    function formatTime(timestamp) {
+        const date = new Date(timestamp);
+        return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    // Detect Questions in Transcript
+    function detectQuestions(msg) {
+        // Simple question detection (ends with ? or contains question words)
+        const questionWords = ['who', 'what', 'when', 'where', 'why', 'how', 'can', 'could', 'would', 'is', 'are', 'do', 'does'];
+        const isQuestion = msg.text.trim().endsWith('?') || 
+                          questionWords.some(word => msg.text.toLowerCase().startsWith(word));
+        
+        if (isQuestion) {
+            // Add to question buffer
+            questionBuffer += msg.text + ' ';
+            
+            // Clear previous timeout
+            if (questionTimeout) clearTimeout(questionTimeout);
+            
+            // Set new timeout to process question after a pause
+            questionTimeout = setTimeout(() => {
+                if (questionBuffer.trim()) {
+                    processDetectedQuestion(questionBuffer.trim(), msg.speaker);
+                    questionBuffer = '';
+                }
+            }, 2000);
+        }
+    }
+
+    // Process Detected Question
+    async function processDetectedQuestion(question, speaker) {
+        const questionId = Date.now().toString();
+        
+        // Add to pending questions
+        pendingQuestions.set(questionId, {
+            question,
+            speaker,
+            timestamp: new Date().toISOString()
+        });
+        
+        // Display in auto Q&A section
+        const questionElement = document.createElement('div');
+        questionElement.className = 'chat-message chat-question';
+        questionElement.innerHTML = `<strong>${speaker}:</strong> ${question}`;
+        autoQaTop.insertBefore(questionElement, autoQaTop.firstChild);
+        
+        // Generate answer
+        try {
+            const answer = await generateAnswer(question);
+            
+            // Remove from pending
+            pendingQuestions.delete(questionId);
+            
+            // Display answer
+            const answerElement = document.createElement('div');
+            answerElement.className = 'chat-message chat-answer';
+            answerElement.innerHTML = answer;
+            autoQaTop.insertBefore(answerElement, questionElement.nextSibling);
+            
+            // Generate follow-up questions
+            generateFollowupQuestions(question, answer);
+            
+        } catch (error) {
+            console.error('Error generating answer:', error);
+        }
+    }
+
+    // Update Context Window
+    function updateContextWindow() {
+        // Get last 5 messages for context
+        const recentMessages = transcriptData.slice(-5).map(msg => 
+            `${msg.speaker}: ${msg.text}`
+        ).join('\n\n');
+        
+        contextData = recentMessages;
+        contextContent.textContent = recentMessages || 'No meeting context available yet.';
+    }
+
+    // Generate Questions from Context
+    async function generateQuestionsFromContext() {
+        if (!contextData && transcriptData.length === 0) return;
+        
+        try {
+            const fullContext = transcriptData.map(msg => 
+                `${msg.speaker}: ${msg.text}`
+            ).join('\n\n');
+            
+            const response = await fetch(`${CONFIG.API_BASE_URL}/generate_questions`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    context: fullContext,
+                    num_questions: 4
+                })
             });
             
-            console.log(`Question detected from ${speaker}, waiting for completion...`);
-        }
-
-        // Enhanced Add Transcript Message with Speaker Grouping
-        function addTranscriptMessage(segment) {
-            const timestamp = segment.start_time ? new Date(segment.start_time * 1000) : new Date();
-            const timeStr = timestamp.toLocaleTimeString();
-            const speaker = segment.speaker || 'Unknown';
-
-            // Check if same speaker as last message
-            if (lastSpeaker === speaker && lastMessageElement) {
-                // Append to existing message bubble
-                const existingText = lastMessageElement.querySelector('.message-text');
-                existingText.innerHTML += ` ${segment.text}`;
-                
-                // Update timestamp
-                const timeElement = lastMessageElement.querySelector('.message-time');
-                timeElement.textContent = timeStr;
-            } else {
-                // Create new message bubble for different speaker
-                const messageDiv = document.createElement('div');
-                messageDiv.className = 'message';
-
-                messageDiv.innerHTML = `
-                    <div class="message-header">
-                        <div class="speaker-icon">${speaker.charAt(0).toUpperCase()}</div>
-                        <span class="speaker-name">${speaker}</span>
-                        <span class="message-time">${timeStr}</span>
-                    </div>
-                    <div class="message-text">${segment.text}</div>
-                `;
-
-                transcriptContainer.appendChild(messageDiv);
-                lastMessageElement = messageDiv;
-                lastSpeaker = speaker;
-            }
+            if (!response.ok) throw new Error('Failed to generate questions');
             
-            transcriptContainer.scrollTop = transcriptContainer.scrollHeight;
-        }
-
-        // Check if text is a question
-        function isQuestion(text) {
-            if (!text || text.trim().length < 5) return false;
+            const data = await response.json();
             
-            const questionWords = ['what', 'when', 'who', 'where', 'why', 'how', 'which', 'can', 'could', 'would', 'will', 'is', 'are', 'do', 'does', 'did', 'should', 'shall', 'may', 'might'];
-            const firstWord = text.trim().toLowerCase().split(' ')[0].replace(/[^a-z]/g, '');
-            
-            // Check for question words or question mark
-            return questionWords.includes(firstWord) || text.trim().endsWith('?');
-        }
-
-        // Update Context
-        async function updateContext() {
-            if (transcriptData.length === 0) return;
-
-            try {
-                // Get last 10 messages for context
-                const recentMessages = transcriptData.slice(-10)
-                    .map(msg => `${msg.speaker || 'Unknown'}: ${msg.text}`)
-                    .join('\n');
-
-                const response = await fetch(CONFIG.GROQ_API_URL, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
-                    },
-                    body: JSON.stringify({
-                        model: CONFIG.GROQ_MODEL,
-                        messages: [{
-                            role: 'user',
-                            content: `Summarize the key points from this meeting conversation in 3-4 bullet points:\n\n${recentMessages}`
-                        }],
-                        max_tokens: 300
-                    })
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    const summary = data.choices?.[0]?.message?.content || 'Unable to generate context';
-                    contextContent.textContent = summary;
-                    contextData = summary;
-                }
-            } catch (error) {
-                console.error('Error updating context:', error);
-            }
-        }
-
-        // Generate Questions
-        async function generateQuestions() {
-            if (!meetingActive || transcriptData.length === 0) return;
-
-            try {
-                const recentMessages = transcriptData.slice(-10)
-                    .map(msg => `${msg.speaker || 'Unknown'}: ${msg.text}`)
-                    .join('\n');
-
-                const response = await fetch(CONFIG.GROQ_API_URL, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
-                    },
-                    body: JSON.stringify({
-                        model: CONFIG.GROQ_MODEL,
-                        messages: [{
-                            role: 'user',
-                            content: `Based on this meeting conversation, generate 3 relevant questions that would be valuable to ask next:\n\n${recentMessages}\n\nFormat as: 1. [Question]\n2. [Question]\n3. [Question]`
-                        }],
-                        max_tokens: 300
-                    })
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    const output = data.choices?.[0]?.message?.content || '';
-                    displaySuggestedQuestions(output);
-                }
-            } catch (error) {
-                console.error('Error generating questions:', error);
-            }
-        }
-
-        // Display Suggested Questions
-        function displaySuggestedQuestions(output) {
-            const questions = output.split('\n')
-                .filter(line => /^\d+\./.test(line.trim()))
-                .map(line => line.replace(/^\d+\.\s*/, '').trim())
-                .slice(0, 3);
-
+            // Display questions
             suggestedQuestions.innerHTML = '';
-            questions.forEach(question => {
-                const questionDiv = document.createElement('div');
-                questionDiv.className = 'question-item';
-                questionDiv.textContent = question;
-                questionDiv.onclick = () => askManualQuestion(question);
-                suggestedQuestions.appendChild(questionDiv);
+            
+            // Add golden question if available
+            if (data.golden_question) {
+                goldenQuestion = data.golden_question;
+                const goldenElement = document.createElement('div');
+                goldenElement.className = 'question-item golden-question';
+                goldenElement.textContent = goldenQuestion;
+                goldenElement.onclick = () => askQuestion(goldenQuestion);
+                suggestedQuestions.appendChild(goldenElement);
+            }
+            
+            // Add regular questions
+            data.questions.forEach(question => {
+                const questionElement = document.createElement('div');
+                questionElement.className = 'question-item';
+                questionElement.textContent = question;
+                questionElement.onclick = () => askQuestion(question);
+                suggestedQuestions.appendChild(questionElement);
             });
-        }
-
-        // Send Manual Question
-        function sendManualQuestion() {
-            const question = manualChatInput.value.trim();
-            if (!question) return;
-
-            manualChatInput.value = '';
-            askManualQuestion(question);
-        }
-
-        // Ask Manual Question
-        async function askManualQuestion(question) {
-            // Add question to manual chat
-            addChatMessage(question, 'question', manualChatMessages);
-
-            // Show loading
-            const loadingDiv = addChatMessage('Thinking...', 'answer', manualChatMessages, true);
-
-            try {
-                const answer = await processQuestion(question);
-                updateChatMessage(loadingDiv, answer);
-            } catch (error) {
-                console.error('Error answering manual question:', error);
-                updateChatMessage(loadingDiv, 'Sorry, I encountered an error while processing your question.');
-            }
-        }
-
-        // Ask Auto-Detected Question (from transcript)
-        async function askAutoQuestion(question, speaker = 'Unknown') {
-            // Add question to auto chat
-            addChatMessage(`🎤 ${speaker}: "${question}"`, 'question', autoChatMessages);
-
-            // Show loading
-            const loadingDiv = addChatMessage('Auto-analyzing...', 'answer', autoChatMessages, true);
-
-            try {
-                const answer = await processQuestion(question);
-                updateChatMessage(loadingDiv, answer);
-            } catch (error) {
-                console.error('Error answering auto question:', error);
-                updateChatMessage(loadingDiv, 'Sorry, I encountered an error while processing this question.');
-            }
-        }
-
-        // Process Question (Universal logic for both manual and auto)
-        async function processQuestion(question) {
-            try {
-                // Step 1: Detect if this is a PDF-related question
-                const isPdfQuestion = await detectPdfQuestion(question);
-
-                let answer;
-                if (isPdfQuestion && pdfContent) {
-                    // Use RAG with PDF content (document-only)
-                    answer = await answerFromPDF(question);
-                } else {
-                    // Use meeting context + GROQ general knowledge
-                    answer = await answerFromContext(question);
-                }
-
-                return answer;
-            } catch (error) {
-                console.error('Error processing question:', error);
-                return 'Sorry, I encountered an error while processing your question.';
-            }
-        }
-
-        // Detect PDF Question (more generic than just Kore.ai)
-        async function detectPdfQuestion(question) {
-            if (!pdfContent) return false;
             
-            try {
-                const response = await fetch(CONFIG.GROQ_API_URL, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
-                    },
-                    body: JSON.stringify({
-                        model: CONFIG.GROQ_MODEL,
-                        messages: [{
-                            role: 'user',
-                            content: `Based on this PDF content preview, is the following question related to the PDF content? Answer only YES or NO.\n\nPDF Preview (first 1000 chars): ${pdfContent.substring(0, 1000)}\n\nQuestion: ${question}`
-                        }],
-                        max_tokens: 5
-                    })
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    const result = data.choices?.[0]?.message?.content?.trim().toUpperCase();
-                    return result === 'YES';
-                }
-            } catch (error) {
-                console.error('Error detecting PDF question:', error);
-            }
-            return false;
+        } catch (error) {
+            console.error('Error generating questions:', error);
         }
+    }
 
-        // Answer from PDF (RAG) - STRICT DOCUMENT-ONLY with STRUCTURED FORMAT
-        async function answerFromPDF(question) {
-            try {
-                const response = await fetch(CONFIG.GROQ_API_URL, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
-                    },
-                    body: JSON.stringify({
-                        model: CONFIG.GROQ_MODEL,
-                        messages: [{
-                            role: 'user',
-                            content: `You are a document-only assistant specialized in Kore.ai case studies. Answer this question using ONLY the information provided in the document below. 
+    // Ask Question (from suggested questions)
+    async function askQuestion(question) {
+        manualChatInput.value = question;
+        await sendManualQuestion();
+    }
 
-The document contains case studies with this structure:
-- Situation: Company background and context
-- Problem: Challenges they were facing  
-- Solution: How Kore.ai helped solve the problem
-- Result: Outcomes and benefits achieved
-
-When answering, maintain this structured format when relevant. Use ONLY information directly stated in the document. Do not add external knowledge or make assumptions.
-
-If the answer requires information from multiple case studies, organize your response clearly by company/case study.
-
-If the answer is not explicitly stated in the document, respond with "This information is not available in the provided document."
-
-Document Content:
-${pdfContent}
-
-Question: ${question}
-
-Rules:
-- Only use information directly stated in the document
-- Maintain the Situation-Problem-Solution-Result structure when relevant
-- Be precise and cite specific companies/case studies mentioned
-- Do not add external knowledge or context
-- If unsure, say the information is not available
-- Format your response clearly with sections when applicable
-
-Answer:`
-                        }],
-                        max_tokens: 1500
-                    })
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    let answer = data.choices?.[0]?.message?.content || 'Unable to process your question.';
-                    
-                    // Format the answer with proper structure if it contains sections
-                    answer = formatStructuredAnswer(answer);
-                    return answer;
-                }
-            } catch (error) {
-                console.error('Error answering from PDF:', error);
-            }
-            return 'Sorry, I encountered an error while searching the documentation.';
-        }
-
-        // Format Structured Answer
-        function formatStructuredAnswer(answer) {
-            // Check if answer contains structured sections
-            const sections = ['Situation:', 'Problem:', 'Solution:', 'Result:'];
-            let hasStructure = sections.some(section => answer.includes(section));
+    // Send Manual Question
+    async function sendManualQuestion() {
+        const question = manualChatInput.value.trim();
+        if (!question) return;
+        
+        // Add question to chat
+        const questionElement = document.createElement('div');
+        questionElement.className = 'chat-message chat-question';
+        questionElement.textContent = question;
+        manualChatMessages.insertBefore(questionElement, manualChatMessages.firstChild);
+        
+        // Clear input
+        manualChatInput.value = '';
+        
+        // Show loading indicator
+        const loadingElement = document.createElement('div');
+        loadingElement.className = 'chat-message chat-answer loading-text';
+        loadingElement.innerHTML = '<div class="loading"></div> Generating answer...';
+        manualChatMessages.insertBefore(loadingElement, questionElement.nextSibling);
+        
+        try {
+            // Generate answer
+            const answer = await generateAnswer(question);
             
-            if (!hasStructure) {
-                // Check for variations
-                const variations = ['**Situation**', '**Problem**', '**Solution**', '**Result**', 
-                                 'SITUATION', 'PROBLEM', 'SOLUTION', 'RESULT'];
-                hasStructure = variations.some(section => answer.includes(section));
-            }
+            // Replace loading with answer
+            loadingElement.className = 'chat-message chat-answer';
+            loadingElement.innerHTML = answer;
             
-            if (hasStructure) {
-                // Format with proper HTML structure
-                let formattedAnswer = answer;
-                
-                // Replace common section headers with formatted versions
-                formattedAnswer = formattedAnswer
-                    .replace(/\*\*Situation\*\*:?/gi, '\n\n**SITUATION:**\n')
-                    .replace(/\*\*Problem\*\*:?/gi, '\n\n**PROBLEM:**\n')
-                    .replace(/\*\*Solution\*\*:?/gi, '\n\n**SOLUTION:**\n')
-                    .replace(/\*\*Result\*\*:?/gi, '\n\n**RESULT:**\n')
-                    .replace(/Situation:?/gi, '\n\n**SITUATION:**\n')
-                    .replace(/Problem:?/gi, '\n\n**PROBLEM:**\n')
-                    .replace(/Solution:?/gi, '\n\n**SOLUTION:**\n')
-                    .replace(/Result:?/gi, '\n\n**RESULT:**\n')
-                    .replace(/SITUATION:?/gi, '\n\n**SITUATION:**\n')
-                    .replace(/PROBLEM:?/gi, '\n\n**PROBLEM:**\n')
-                    .replace(/SOLUTION:?/gi, '\n\n**SOLUTION:**\n')
-                    .replace(/RESULT:?/gi, '\n\n**RESULT:**\n');
-                
-                // Clean up extra newlines and format
-                formattedAnswer = formattedAnswer
-                    .replace(/\n{3,}/g, '\n\n')
-                    .replace(/\*\*(.*?)\*\*/g, '🔹 $1')
-                    .trim();
-                
-                return formattedAnswer;
-            }
+            // Generate follow-up questions
+            generateFollowupQuestions(question, answer);
             
-            return answer;
+        } catch (error) {
+            loadingElement.className = 'chat-message chat-answer';
+            loadingElement.textContent = 'Sorry, I encountered an error generating the answer. Please try again.';
+            console.error('Error generating answer:', error);
         }
+    }
 
-        // Answer from Context
-        async function answerFromContext(question) {
-            try {
-                const recentMessages = transcriptData.slice(-10)
-                    .map(msg => `${msg.speaker || 'Unknown'}: ${msg.text}`)
-                    .join('\n');
-
-                const response = await fetch(CONFIG.GROQ_API_URL, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
-                    },
-                    body: JSON.stringify({
-                        model: CONFIG.GROQ_MODEL,
-                        messages: [{
-                            role: 'user',
-                            content: `Answer this question based on the meeting context and your general knowledge:\n\nMeeting Context:\n${recentMessages}\n\nCurrent Summary: ${contextData}\n\nQuestion: ${question}\n\nAnswer:`
-                        }],
-                        max_tokens: 1000
-                    })
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    return data.choices?.[0]?.message?.content || 'Unable to process your question.';
-                }
-            } catch (error) {
-                console.error('Error answering from context:', error);
-            }
-            return 'Sorry, I encountered an error while processing your question.';
-        }
-
-        // Add Chat Message
-        function addChatMessage(message, type, container, isLoading = false) {
-            const messageDiv = document.createElement('div');
-            messageDiv.className = `chat-message chat-${type}`;
-            
-            if (isLoading) {
-                messageDiv.innerHTML = `<div class="loading-text"><div class="loading"></div>${message}</div>`;
-            } else {
-                messageDiv.textContent = message;
-            }
-
-            container.insertBefore(messageDiv, container.firstChild);
-            return messageDiv;
-        }
-
-        // Update Chat Message
-        function updateChatMessage(messageDiv, newContent) {
-            messageDiv.innerHTML = newContent;
-        }
-
-        // Handle PDF Upload with Robust Processing
-        async function handlePDFUpload(event) {
-            const files = Array.from(event.target.files);
-            if (files.length === 0) return;
-
-            uploadedPDFs = files;
-            pdfStatus.className = 'pdf-status processing';
-            pdfStatus.innerHTML = `<div class="loading-text"><div class="loading"></div>Processing ${files.length} PDF(s)...</div>`;
-
-            try {
-                console.log('Processing PDFs with PDF.js...');
-                let allContent = '';
-                
-                for (const file of files) {
-                    console.log(`Processing: ${file.name}`);
-                    const fileContent = await extractTextFromPDF(file);
-                    allContent += `\n\n--- ${file.name} ---\n${fileContent}\n`;
-                }
-                
-                pdfContent = allContent;
-                pdfStatus.className = 'pdf-status success';
-                pdfStatus.innerHTML = `✅ ${files.length} PDF(s) processed successfully: ${files.map(f => f.name).join(', ')}`;
-                console.log('Total extracted content length:', pdfContent.length);
-                console.log('Sample content:', pdfContent.substring(0, 500) + '...');
-                
-                // Test the content extraction
-                if (pdfContent.length < 100) {
-                    pdfStatus.className = 'pdf-status error';
-                    pdfStatus.innerHTML = `⚠️ Warning: Very little text extracted. PDFs might be image-based or encrypted.`;
-                }
-                
-            } catch (error) {
-                console.error('Error processing PDFs:', error);
-                pdfStatus.className = 'pdf-status error';
-                pdfStatus.innerHTML = `❌ Error processing PDFs: ${error.message}`;
-            }
-        }
-
-        // Extract Text from PDF using PDF.js
-        async function extractTextFromPDF(file) {
-            return new Promise((resolve, reject) => {
-                const fileReader = new FileReader();
-                
-                fileReader.onload = async function() {
-                    try {
-                        const typedArray = new Uint8Array(this.result);
-                        
-                        // Set PDF.js worker
-                        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-                        
-                        // Load PDF document
-                        const pdf = await pdfjsLib.getDocument({
-                            data: typedArray,
-                            cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
-                            cMapPacked: true
-                        }).promise;
-                        
-                        console.log(`PDF loaded: ${pdf.numPages} pages`);
-                        let fullText = '';
-                        
-                        // Extract text from each page
-                        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-                            try {
-                                const page = await pdf.getPage(pageNum);
-                                const textContent = await page.getTextContent();
-                                
-                                // Combine text items with proper spacing
-                                const pageText = textContent.items
-                                    .map(item => item.str)
-                                    .join(' ')
-                                    .replace(/\s+/g, ' ') // Normalize whitespace
-                                    .trim();
-                                
-                                if (pageText) {
-                                    fullText += `\n\n--- Page ${pageNum} ---\n${pageText}`;
-                                }
-                                
-                                console.log(`Page ${pageNum}: ${pageText.length} characters extracted`);
-                            } catch (pageError) {
-                                console.error(`Error processing page ${pageNum}:`, pageError);
-                                fullText += `\n\n--- Page ${pageNum} ---\n[Error extracting text from this page]`;
-                            }
-                        }
-                        
-                        if (!fullText.trim()) {
-                            throw new Error('No text content found in PDF. This might be an image-based PDF.');
-                        }
-                        
-                        resolve(fullText.trim());
-                        
-                    } catch (error) {
-                        console.error('PDF processing error:', error);
-                        reject(new Error(`Failed to process PDF: ${error.message}`));
-                    }
-                };
-                
-                fileReader.onerror = () => {
-                    reject(new Error('Failed to read PDF file'));
-                };
-                
-                fileReader.readAsArrayBuffer(file);
+    // Generate Answer
+    async function generateAnswer(question) {
+        try {
+            const response = await fetch(`${CONFIG.API_BASE_URL}/ask`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    question: question,
+                    context: contextData
+                })
             });
+            
+            if (!response.ok) throw new Error('Failed to generate answer');
+            
+            const data = await response.json();
+            return data.answer;
+            
+        } catch (error) {
+            console.error('Error generating answer:', error);
+            throw error;
         }
+    }
 
-        // Initialize
-        document.addEventListener('DOMContentLoaded', function() {
-            // Initialize PDF.js
-            if (typeof pdfjsLib !== 'undefined') {
-                pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-                console.log('PDF.js initialized successfully, version:', pdfjsLib.version);
-            } else {
-                console.error('PDF.js failed to load');
+    // Generate Follow-up Questions
+    async function generateFollowupQuestions(question, answer) {
+        try {
+            const response = await fetch(`${CONFIG.API_BASE_URL}/generate_followups`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    question: question,
+                    answer: answer,
+                    num_followups: 3
+                })
+            });
+            
+            if (!response.ok) throw new Error('Failed to generate follow-ups');
+            
+            const data = await response.json();
+            
+            // Display follow-up questions
+            followupQuestions.innerHTML = '';
+            data.followups.forEach(followup => {
+                const followupElement = document.createElement('div');
+                followupElement.className = 'followup-item';
+                followupElement.textContent = followup;
+                followupElement.onclick = () => askQuestion(followup);
+                followupQuestions.appendChild(followupElement);
+            });
+            
+        } catch (error) {
+            console.error('Error generating follow-ups:', error);
+        }
+    }
+
+    // Generate Meeting Insights
+    async function generateMeetingInsights() {
+        if (transcriptData.length === 0) return;
+        
+        try {
+            const fullTranscript = transcriptData.map(msg => 
+                `${msg.speaker}: ${msg.text}`
+            ).join('\n\n');
+            
+            const response = await fetch(`${CONFIG.API_BASE_URL}/generate_insights`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    transcript: fullTranscript
+                })
+            });
+            
+            if (!response.ok) throw new Error('Failed to generate insights');
+            
+            const data = await response.json();
+            
+            // Update participants list
+            updateParticipantsList(data.participants, data.sentiments, data.expectations);
+            
+            // Update sentiment chart
+            updateSentimentChart(data.sentiments);
+            
+            // Update action items
+            updateActionItems(data.action_items);
+            
+            // Store meeting summary
+            meetingSummary = data.meeting_summary;
+            
+        } catch (error) {
+            console.error('Error generating meeting insights:', error);
+        }
+    }
+
+    // Update Participants List
+    function updateParticipantsList(participantNames, sentiments, expectations) {
+        participantsList.innerHTML = '';
+        
+        participantNames.forEach(name => {
+            const participant = {
+                name: name,
+                sentiment: sentiments[name] || 'neutral',
+                expectation: expectations[name] || 'Not specified'
+            };
+            
+            participants[name] = participant;
+            
+            const participantElement = document.createElement('div');
+            participantElement.className = 'participant-item';
+            
+            const participantIcon = document.createElement('div');
+            participantIcon.className = 'participant-icon';
+            participantIcon.textContent = name.charAt(0).toUpperCase();
+            
+            const participantDetails = document.createElement('div');
+            participantDetails.className = 'participant-details';
+            
+            const participantName = document.createElement('div');
+            participantName.className = 'participant-name';
+            participantName.textContent = name;
+            
+            const participantSentiment = document.createElement('div');
+            participantSentiment.className = `participant-sentiment sentiment-${participant.sentiment.toLowerCase()}`;
+            participantSentiment.innerHTML = `<i class="fas fa-circle"></i> ${participant.sentiment.charAt(0).toUpperCase() + participant.sentiment.slice(1)}`;
+            
+            const participantExpectation = document.createElement('div');
+            participantExpectation.className = 'participant-expectation';
+            participantExpectation.textContent = participant.expectation;
+            
+            participantDetails.appendChild(participantName);
+            participantDetails.appendChild(participantSentiment);
+            participantDetails.appendChild(participantExpectation);
+            
+            participantElement.appendChild(participantIcon);
+            participantElement.appendChild(participantDetails);
+            
+            participantsList.appendChild(participantElement);
+        });
+    }
+
+    // Update Sentiment Chart
+    function updateSentimentChart(sentiments) {
+        if (!sentimentChart) return;
+        
+        // Count sentiments
+        const sentimentCounts = {
+            positive: 0,
+            neutral: 0,
+            negative: 0
+        };
+        
+        Object.values(sentiments).forEach(sentiment => {
+            const lowerSentiment = sentiment.toLowerCase();
+            if (lowerSentiment in sentimentCounts) {
+                sentimentCounts[lowerSentiment]++;
             }
         });
         
-        console.log('AI Meeting Assistant initialized with robust PDF processing');
-        console.log('Please enter a Google Meet link to get started');
-    </script>
-</body>
-</html>
+        // Update chart
+        sentimentChart.data.datasets[0].data = [
+            sentimentCounts.positive,
+            sentimentCounts.neutral,
+            sentimentCounts.negative
+        ];
+        
+        sentimentChart.update();
+    }
+
+    // Update Action Items
+    function updateActionItems(items) {
+        actionItems = items;
+        actionItemsList.innerHTML = '';
+        
+        if (items.length === 0) {
+            const emptyItem = document.createElement('div');
+            emptyItem.className = 'action-item';
+            emptyItem.innerHTML = '<div class="action-text">No action items identified yet</div>';
+            actionItemsList.appendChild(emptyItem);
+            return;
+        }
+        
+        items.forEach((item, index) => {
+            const actionItem = document.createElement('div');
+            actionItem.className = 'action-item';
+            
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'action-checkbox';
+            checkbox.id = `action-${index}`;
+            
+            const label = document.createElement('label');
+            label.htmlFor = `action-${index}`;
+            label.className = 'action-text';
+            label.textContent = item;
+            
+            actionItem.appendChild(checkbox);
+            actionItem.appendChild(label);
+            
+            actionItemsList.appendChild(actionItem);
+        });
+    }
+
+    // Handle PDF Upload
+    async function handlePDFUpload(event) {
+        const files = event.target.files;
+        if (!files || files.length === 0) return;
+        
+        pdfStatus.textContent = 'Processing PDFs...';
+        pdfStatus.className = 'pdf-status processing';
+        
+        try {
+            const formData = new FormData();
+            for (let i = 0; i < files.length; i++) {
+                formData.append('files', files[i]);
+            }
+            
+            const response = await fetch(`${CONFIG.API_BASE_URL}/upload`, {
+                method: 'POST',
+                body: formData
+            });
+            
+            if (!response.ok) throw new Error('Failed to upload PDFs');
+            
+            const data = await response.json();
+            pdfStatus.textContent = `Uploaded ${data.filename} (${data.chunks_added} chunks)`;
+            pdfStatus.className = 'pdf-status success';
+            
+            // Store uploaded PDF info
+            uploadedPDFs.push({
+                filename: data.filename,
+                chunks: data.chunks_added
+            });
+            
+        } catch (error) {
+            pdfStatus.textContent = `Error: ${error.message}`;
+            pdfStatus.className = 'pdf-status error';
+            console.error('Error uploading PDF:', error);
+        }
+    }
+
+    // Download Meeting Report
+    async function downloadMeetingReport() {
+        if (!meetingActive && !isDemoMode) {
+            alert('Please start a meeting first');
+            return;
+        }
+        
+        try {
+            // Prepare report data
+            const reportData = {
+                title: 'Meeting Summary Report',
+                date: new Date().toLocaleDateString(),
+                participants: Object.values(participants),
+                actionItems: actionItems,
+                summary: meetingSummary,
+                qa: Array.from(manualChatMessages.children)
+                    .filter(el => el.classList.contains('chat-message'))
+                    .map(el => ({
+                        type: el.classList.contains('chat-question') ? 'question' : 'answer',
+                        text: el.textContent
+                    }))
+                    .reverse()
+            };
+            
+            // Generate PDF
+            const response = await fetch(`${CONFIG.API_BASE_URL}/generate_report`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(reportData)
+            });
+            
+            if (!response.ok) throw new Error('Failed to generate report');
+            
+            // Download PDF
+            const blob = await response.blob();
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `meeting_report_${new Date().toISOString().slice(0, 10)}.pdf`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            window.URL.revokeObjectURL(url);
+            
+        } catch (error) {
+            alert(`Error generating report: ${error.message}`);
+            console.error('Error generating report:', error);
+        }
+    }
+</script>
