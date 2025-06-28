@@ -841,7 +841,7 @@
                 } else {
                     const errorText = await testResponse.text();
                     console.error('Test API Error:', errorText);
-                    alert(❌ API Connection Failed!\nStatus: ${testResponse.status}\nError: ${errorText});
+                    alert('❌ API Connection Failed!\nStatus: ' + testResponse.status + '\nError: ' + errorText);
                     updateStatus('API Test Failed', 'inactive');
                 }
             } catch (error) {
@@ -1547,7 +1547,7 @@ Answer:`
                                 
                                 console.log(Page ${pageNum}: ${pageText.length} characters extracted);
                             } catch (pageError) {
-                                console.error(Error processing page ${pageNum}:, pageError);
+                                console.error(`Error processing page ${pageNum}:`, pageError);
                                 ```
                                                                 fullText += `
                             }
