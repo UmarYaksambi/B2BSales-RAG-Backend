@@ -339,7 +339,7 @@ def extract_text_from_pdf(pdf_path: Path) -> str:
                     str(pdf_path),
                     first_page=page_num+1,
                     last_page=page_num+1,
-                    poppler_path=r"C:\Users\umary\poppler-24.08.0\Library\bin"
+                    poppler_path=r"poppler-24.08.0\Library\bin"
                 )                
                 if images:
                     ocr_text = pytesseract.image_to_string(images[0])
@@ -930,7 +930,7 @@ async def delete_all_documents():
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
-        "main:app",
+        "app:app",
         host="0.0.0.0",
         port=8000,
         reload=True,
