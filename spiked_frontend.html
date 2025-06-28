@@ -824,7 +824,7 @@
                 console.log('Base URL:', CONFIG.VEXA_BASE_URL);
 
                 // Test with a simple GET request first
-                const testResponse = await fetch(${CONFIG.VEXA_BASE_URL}/bots, {
+                const testResponse = await fetch(CONFIG.VEXA_BASE_URL + '/bots', {
                     method: 'GET',
                     headers: {
                         'X-API-Key': CONFIG.VEXA_API_KEY
@@ -942,7 +942,7 @@
 
                 // Only call API if not in demo mode
                 if (CONFIG.MEETING_ID && !isDemoMode) {
-                    const response = await fetch(${CONFIG.VEXA_BASE_URL}/bots/${CONFIG.MEETING_PLATFORM}/${CONFIG.MEETING_ID}, {
+                    const response = await fetch(CONFIG.VEXA_BASE_URL + '/bots/' + CONFIG.MEETING_PLATFORM + '/' + CONFIG.MEETING_ID, {
                         method: 'DELETE',
                         headers: {
                             'X-API-Key': CONFIG.VEXA_API_KEY
@@ -1548,7 +1548,8 @@ Answer:`
                                 console.log(Page ${pageNum}: ${pageText.length} characters extracted);
                             } catch (pageError) {
                                 console.error(Error processing page ${pageNum}:, pageError);
-                                fullText += \n\n--- Page ${pageNum} ---\n[Error extracting text from this page];
+                                ```
+                                                                fullText += `
                             }
                         }
                         
@@ -1560,7 +1561,7 @@ Answer:`
                         
                     } catch (error) {
                         console.error('PDF processing error:', error);
-                        reject(new Error(Failed to process PDF: ${error.message}));
+                        reject(new Error(`Failed to process PDF: ${error.message}`));
                     }
                 };
                 
