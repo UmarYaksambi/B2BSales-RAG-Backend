@@ -8,6 +8,7 @@ import json
 from datetime import datetime
 import traceback
 import pickle
+import tempfile
 
 from PIL import Image
 from pdf2image import convert_from_path
@@ -27,6 +28,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 import httpx
+from google.cloud import storage
+from google.api_core.exceptions import GoogleAPIError
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -35,6 +38,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Configuration
+GCS_BUCKET_NAME = "spikedai-bucket-one"
 DOC_DIR = Path("./data")
 VECTOR_DB_DIR = Path("./vector_db")
 FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
@@ -63,6 +67,56 @@ metadata: List[dict] = []
 embedding_tokenizer = None
 embedding_model = None
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+def get_gcs_client():
+    try:
+        return storage.Client()
+    except Exception as e:
+        logger.error(f"Failed to initialize GCS client: {e}")
+        raise
+
+def upload_blob(bucket_name: str, source_file_path: str, destination_blob_name: str):
+    client = get_gcs_client()
+    try:
+        bucket = client.bucket(bucket_name)
+        blob = bucket.blob(destination_blob_name)
+        blob.upload_from_filename(source_file_path)
+        logger.info(f"File {source_file_path} uploaded to gs://{bucket_name}/{destination_blob_name}.")
+    except GoogleAPIError as e:
+        logger.error(f"GCS upload error: {e}")
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error uploading to GCS: {e}")
+        raise
+
+def download_blob(bucket_name: str, blob_name: str, destination_file_path: str):
+    client = get_gcs_client()
+    try:
+        bucket = client.bucket(bucket_name)
+        blob = bucket.blob(blob_name)
+        blob.download_to_filename(destination_file_path)
+        logger.info(f"Blob gs://{bucket_name}/{blob_name} downloaded to {destination_file_path}.")
+    except GoogleAPIError as e:
+        logger.error(f"GCS download error: {e}")
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error downloading from GCS: {e}")
+        raise
+
+def delete_blob(bucket_name: str, blob_name: str):
+    client = get_gcs_client()
+    try:
+        bucket = client.bucket(bucket_name)
+        blob = bucket.blob(blob_name)
+        blob.reload()
+        blob.delete(if_generation_match=blob.generation)
+        logger.info(f"Blob gs://{bucket_name}/{blob_name} deleted (generation {blob.generation}).")
+    except GoogleAPIError as e:
+        logger.error(f"GCS delete error: {e}")
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error deleting from GCS: {e}")
+        raise
 
 def initialize_embedding_model():
     """Initialize the e5-small-v2 model for embeddings"""
@@ -228,20 +282,32 @@ async def lifespan(app: FastAPI):
         # Create directories
         DOC_DIR.mkdir(exist_ok=True)
         VECTOR_DB_DIR.mkdir(exist_ok=True)
-        # Load existing documents for all allowed extensions
-        if DOC_DIR.exists():
-            files = []
-            for ext in ALLOWED_EXTENSIONS:
-                files.extend(DOC_DIR.glob(f"*{ext}"))
-            if files:
-                logger.info(f"Loading {len(files)} existing documents")
-                for file in files:
-                    try:
-                        await process_document_upload(file, file.name)
-                    except Exception as e:
-                        logger.error(f"Failed to load {file}: {e}")
-        # Load existing FAISS index and metadata if available
-        load_vector_db()
+
+        # --- Only process documents if vector DB does not exist ---
+        if not load_vector_db():
+            logger.info("No existing vector DB found, processing documents from GCS (without saving to disk)")
+            try:
+                client = get_gcs_client()
+                bucket = client.bucket(GCS_BUCKET_NAME)
+                blobs = list(bucket.list_blobs())
+                for blob in blobs:
+                    if Path(blob.name).suffix.lower() in ALLOWED_EXTENSIONS:
+                        logger.info(f"Processing {blob.name} from GCS (in-memory)")
+                        # Download blob to a temp file (not DOC_DIR)
+                        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                            blob.download_to_filename(tmp.name)
+                            tmp_path = Path(tmp.name)
+                        try:
+                            await process_document_upload(tmp_path, blob.name)
+                        except Exception as e:
+                            logger.error(f"Failed to process {blob.name} from GCS: {e}")
+                        finally:
+                            tmp_path.unlink(missing_ok=True)
+            except Exception as e:
+                logger.error(f"Failed to process documents from GCS: {e}")
+        else:
+            logger.info("Loaded existing vector DB from disk, skipping document processing.")
+
         logger.info("API startup complete")
         yield
     except Exception as e:
@@ -284,22 +350,34 @@ async def upload_file(file: UploadFile = File(...)):
     if file_path.exists():
         raise HTTPException(status_code=409, detail="File already exists")
     try:
-        with open(file_path, "wb") as f:
-            f.write(contents)
-        chunks_added = await process_document_upload(file_path, file.filename)
-        total_chunks = len(chunks)
-        return UploadResponse(
-            message="File uploaded and processed successfully",
-            filename=file.filename,
-            chunks_added=chunks_added,
-            total_chunks=total_chunks
-        )
-    except Exception as e:
-        if file_path.exists():
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(contents)
+            tmp_path = Path(tmp.name)
+        try:
+            # Upload to GCS
+            upload_blob(GCS_BUCKET_NAME, str(tmp_path), file.filename)
+            # Download back to temp for processing (if needed)
+            # download_blob(GCS_BUCKET_NAME, file.filename, str(tmp_path))
+            # Process document
+            chunks_added = await process_document_upload(tmp_path, file.filename)
+            total_chunks = len(chunks)
+            return UploadResponse(
+                message="File uploaded and processed successfully",
+                filename=file.filename,
+                chunks_added=chunks_added,
+                total_chunks=total_chunks
+            )
+        except Exception as e:
+            # Clean up on error
             try:
-                file_path.unlink()
-            except Exception:
-                pass
+                delete_blob(GCS_BUCKET_NAME, file.filename)
+            except Exception as e:
+                logger.warning(f"Failed to delete {file.filename} from GCS: {e}")
+            logger.error(f"Upload failed for {file.filename}: {e}")
+            raise
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    except Exception as e:
         logger.error(f"Upload failed for {file.filename}: {e}")
         raise
 
@@ -380,8 +458,8 @@ def extract_text_from_ppt(file_path: Path) -> str:
         for slide_num, slide in enumerate(prs.slides):
             slide_text = []
             for shape in slide.shapes:
-                if hasattr(shape, "has_text_frame") and shape.has_text_frame and shape.text_frame.text.strip():
-                    slide_text.append(shape.text_frame.text)
+                if hasattr(shape, "has_text_frame") and shape.has_text_frame and shape.text_frame.text.strip(): # type: ignore
+                    slide_text.append(shape.text_frame.text) # type: ignore
             if slide_text:
                 text += f"\n--- Slide {slide_num + 1} ---\n" + "\n".join(slide_text)
         return text.strip()
@@ -515,7 +593,7 @@ async def process_document_upload(file_path: Path, filename: str) -> int:
         if faiss_index is None:
             initialize_index()
         
-        faiss_index.add(embeddings)
+        faiss_index.add(embeddings) # type: ignore
         
         # Store chunks and metadata
         for i, chunk in enumerate(text_chunks):
@@ -639,7 +717,7 @@ async def ask_question(request: AskRequest):
         
         # Search for similar chunks
         k = min(TOP_K, faiss_index.ntotal)
-        scores, indices = faiss_index.search(question_embedding, k)
+        scores, indices = faiss_index.search(question_embedding, k) # type: ignore
         
         # Collect relevant chunks
         relevant_chunks = []
@@ -721,15 +799,27 @@ async def clear_all_data():
         metadata.clear()
         
         # Clear document files
+        deleted_files = []
         if DOC_DIR.exists():
             for file in DOC_DIR.glob("*"):
                 if file.suffix.lower() in ALLOWED_EXTENSIONS:
                     try:
                         file.unlink()
+                        deleted_files.append(file.name)
                     except Exception as e:
                         logger.warning(f"Failed to delete {file}: {e}")
 
-        
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blobs = list(bucket.list_blobs())
+        for blob in blobs:
+            if Path(blob.name).suffix.lower() in ALLOWED_EXTENSIONS:
+                try:
+                    blob.delete(if_generation_match=blob.generation)
+                    deleted_files.append(blob.name)
+                except Exception as e:
+                    logger.warning(f"Failed to delete {blob.name} from GCS: {e}")
+
         logger.info("Cleared all data")
         save_vector_db()
         return {"message": "Successfully cleared all data"}
@@ -740,51 +830,53 @@ async def clear_all_data():
 
 @app.delete("/documents/{filename}")
 async def delete_document(filename: str):
-    """Delete a specific document"""
+    """Delete a specific document (local and GCS)"""
     global faiss_index, chunks, metadata
-    
+
     file_path = DOC_DIR / filename
-    
+
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
-    
+
     try:
-        # Remove file
+        # Remove local file
         file_path.unlink()
-        
+
+        # Remove from GCS
+        try:
+            delete_blob(GCS_BUCKET_NAME, filename)
+        except Exception as e:
+            logger.warning(f"Failed to delete {filename} from GCS: {e}")
+
         # Remove chunks related to this file
-        indices_to_remove = []
-        for i, meta in enumerate(metadata):
-            if meta["filename"] == filename:
-                indices_to_remove.append(i)
-        
+        indices_to_remove = [i for i, meta in enumerate(metadata) if meta["filename"] == filename]
+
         if not indices_to_remove:
+            save_vector_db()
             return {"message": f"File '{filename}' deleted successfully (no chunks found)"}
-        
+
         # Remove in reverse order to maintain indices
         for i in reversed(indices_to_remove):
             del chunks[i]
             del metadata[i]
-        
+
         # Rebuild FAISS index if we have remaining chunks
         if chunks:
             embeddings = await get_embeddings(chunks)
             if embeddings.ndim == 1:
                 embeddings = embeddings.reshape(1, -1)
             faiss.normalize_L2(embeddings)
-            
             new_index = faiss.IndexFlatIP(384)
-            new_index.add(x=embeddings)
+            new_index.add(x=embeddings) # type: ignore
             faiss_index = new_index
         else:
-            # If no chunks left, reset index
             initialize_index()
-        
+
         logger.info(f"Deleted document {filename} and {len(indices_to_remove)} chunks")
         save_vector_db()
-        
+
         return {"message": f"File '{filename}' deleted successfully", "chunks_removed": len(indices_to_remove)}
-        
+
     except Exception as e:
         logger.error(f"Error deleting file {filename}: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to delete file: {str(e)}")
@@ -803,7 +895,7 @@ async def ask_question_stream(request: AskRequest):
     if question_embedding.ndim == 1:
         question_embedding = question_embedding.reshape(1, -1)
     faiss.normalize_L2(question_embedding)
-    scores, indices = faiss_index.search(question_embedding, min(TOP_K, faiss_index.ntotal))
+    scores, indices = faiss_index.search(question_embedding, min(TOP_K, faiss_index.ntotal))  # type: ignore
     relevant_chunks = []
     sources = set()
     for i, idx in enumerate(indices[0]):
@@ -820,11 +912,12 @@ async def ask_question_stream(request: AskRequest):
     context = "\n\n".join(relevant_chunks)
 
     async def groq_stream():
-        system_prompt = """You are SpikedAI's Sales Assistant. Use the provided context to answer questions accurately and concisely. 
+        system_prompt = """You are SpikedAI's Sales Assistant. Use the provided context to answer questions accurately and in detail. 
 If the context doesn't contain enough information to answer the question, say so clearly- but still answer the question in the way it makes sense. 
+Answer all questions in detail.
 Focus on being helpful and provide actionable insights when possible. Stick to the ducument context and do not make up information.
 Always cite which document or source your information comes from when possible.
-End with a section: '💡 You might also ask:' listing 2–4 short follow-up questions a customer might be interested in. Format clearly.
+End with a section: '💡 You might also ask:' listing 2–4 short follow-up questions a customer might be interested in of which answers exist on the reference doc. Format clearly.
 """
         messages = [
             {"role": "system", "content": system_prompt},
