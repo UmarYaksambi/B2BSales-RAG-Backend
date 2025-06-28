@@ -1,1 +1,4 @@
+Please maintain the following .env structure:
 
+GROQ_API_KEY=<you-groq-api-key>
+KMP_DUPLICATE_LIB_OK=TRUE
