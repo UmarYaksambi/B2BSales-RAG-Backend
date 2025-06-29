@@ -48,8 +48,9 @@ CHUNK_SIZE = 500
 OVERLAP_SIZE = 50
 TOP_K = 4
 EMBEDDING_MODEL = "intfloat/e5-small-v2"
-GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_MODEL = "llama-3.3-70b-versatile" 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+# NOTE: The following path is system-specific and may need to be configured as an environment variable.
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 # Allowed file extensions
@@ -308,14 +309,14 @@ async def lifespan(app: FastAPI):
 
         # --- Only process documents if vector DB does not exist ---
         if not load_vector_db():
-            logger.info("No existing vector DB found, processing documents from GCS (without saving to disk)")
+            logger.info("No existing vector DB found. Processing documents from GCS to build a new one.")
             try:
                 client = get_gcs_client()
                 bucket = client.bucket(GCS_BUCKET_NAME)
                 blobs = list(bucket.list_blobs())
                 for blob in blobs:
                     if Path(blob.name).suffix.lower() in ALLOWED_EXTENSIONS:
-                        logger.info(f"Processing {blob.name} from GCS (in-memory)")
+                        logger.info(f"Processing {blob.name} from GCS (populating in-memory index)")
                         # Download blob to a temp file (not DOC_DIR)
                         with tempfile.NamedTemporaryFile(delete=False) as tmp:
                             blob.download_to_filename(tmp.name)
@@ -359,60 +360,6 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
-@app.post("/upload", response_model=UploadResponse)
-async def upload_file(file: UploadFile = File(...)):
-    # Validate file extension
-    if not file.filename or Path(file.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Only PDF, DOCX, XLSX, XLS, PPTX, and PPT files are allowed")
-    # Validate file size (200MB)
-    contents = await file.read()
-    if len(contents) > 200 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 200MB)")
-    file_path = DOC_DIR / file.filename
-    if file_path.exists():
-        raise HTTPException(status_code=409, detail="File already exists")
-    try:
-        with open(file_path, "wb") as f:
-            f.write(contents)
-        chunks_added = await process_document_upload(file_path, file.filename)
-        total_chunks = len(chunks)
-        return UploadResponse(
-            message="File uploaded and processed successfully",
-            filename=file.filename,
-            chunks_added=chunks_added,
-            total_chunks=total_chunks
-        )
-    except Exception as e:
-        if file_path.exists():
-            try:
-                file_path.unlink()
-            except Exception:
-                pass
-        logger.error(f"Upload failed for {file.filename}: {e}")
-        raise
-
-def extract_text_from_file(file_path: Path) -> str:
-    ext = file_path.suffix.lower()
-    try:
-        if ext == ".pdf":
-            text = extract_text_from_pdf(file_path)
-        elif ext == ".docx":
-            text = extract_text_from_docx(file_path)
-        elif ext in [".xlsx", ".xls"]:
-            text = extract_text_from_excel(file_path)
-        elif ext in [".pptx", ".ppt"]:
-            text = extract_text_from_ppt(file_path)
-        else:
-            logger.warning(f"Unsupported file format: {ext}")
-            raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
-        if not text or not text.strip():
-            logger.warning(f"No extractable text found in {file_path.name}")
-            raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
-        return text
-    except Exception as e:
-        logger.error(f"Failed to extract text from {file_path.name}: {e}")
-        raise
-
 def extract_text_from_pdf(pdf_path: Path) -> str:
     try:
         doc = fitz.Document(str(pdf_path))
@@ -423,6 +370,7 @@ def extract_text_from_pdf(pdf_path: Path) -> str:
             if page_text.strip():
                 text += f"\n--- Page {page_num + 1} ---\n{page_text}"
             else:
+                # NOTE: The following path is system-specific and may need to be configured as an environment variable.
                 images = convert_from_path(
                     str(pdf_path),
                     first_page=page_num+1,
@@ -468,8 +416,8 @@ def extract_text_from_ppt(file_path: Path) -> str:
         for slide_num, slide in enumerate(prs.slides):
             slide_text = []
             for shape in slide.shapes:
-                if hasattr(shape, "has_text_frame") and shape.has_text_frame and shape.text_frame.text.strip():
-                    slide_text.append(shape.text_frame.text)
+                if hasattr(shape, "has_text_frame") and shape.has_text_frame and shape.text_frame.text.strip(): # type: ignore
+                    slide_text.append(shape.text_frame.text) # type: ignore
             if slide_text:
                 text += f"\n--- Slide {slide_num + 1} ---\n" + "\n".join(slide_text)
         return text.strip()
@@ -477,8 +425,29 @@ def extract_text_from_ppt(file_path: Path) -> str:
         logger.error(f"PPT file error: {e}")
         raise HTTPException(status_code=500, detail="Failed to extract text from PowerPoint")
 
+def extract_text_from_file(file_path: Path) -> str:
+    ext = file_path.suffix.lower()
+    try:
+        if ext == ".pdf":
+            text = extract_text_from_pdf(file_path)
+        elif ext == ".docx":
+            text = extract_text_from_docx(file_path)
+        elif ext in [".xlsx", ".xls"]:
+            text = extract_text_from_excel(file_path)
+        elif ext in [".pptx", ".ppt"]:
+            text = extract_text_from_ppt(file_path)
+        else:
+            logger.warning(f"Unsupported file format: {ext}")
+            raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
+        if not text or not text.strip():
+            logger.warning(f"No extractable text found in {file_path.name}")
+            raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
+        return text
+    except Exception as e:
+        logger.error(f"Failed to extract text from {file_path.name}: {e}")
+        raise
 
-async def query_groq(question: str, context: str) -> str:
+async def query_groq(messages: List[dict], temperature: float = 0.2, max_tokens: int = 2000, stream: bool = False) -> str:
     """Query Groq API for chat completion with better error handling"""
     if not GROQ_API_KEY:
         raise HTTPException(status_code=500, detail="Groq API key not configured")
@@ -497,7 +466,7 @@ async def query_groq(question: str, context: str) -> str:
                     "temperature": temperature,
                     "max_tokens": max_tokens,
                     "top_p": 0.9,
-                    "stream": False
+                    "stream": stream
                 }
             )
             
@@ -596,95 +565,9 @@ async def process_document_upload(file_path: Path, filename: str) -> int:
         logger.error(f"Traceback: {traceback.format_exc()}")
         raise
 
-def extract_text_from_file(file_path: Path) -> str:
-    ext = file_path.suffix.lower()
-    try:
-        if ext == ".pdf":
-            text = extract_text_from_pdf(file_path)
-        elif ext == ".docx":
-            text = extract_text_from_docx(file_path)
-        elif ext in [".xlsx", ".xls"]:
-            text = extract_text_from_excel(file_path)
-        elif ext in [".pptx", ".ppt"]:
-            text = extract_text_from_ppt(file_path)
-        else:
-            logger.warning(f"Unsupported file format: {ext}")
-            raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
-        if not text or not text.strip():
-            logger.warning(f"No extractable text found in {file_path.name}")
-            raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
-        return text
-    except Exception as e:
-        logger.error(f"Failed to extract text from {file_path.name}: {e}")
-        raise
-
-def extract_text_from_pdf(pdf_path: Path) -> str:
-    try:
-        doc = fitz.Document(str(pdf_path))
-        text = ""
-        for page_num in range(doc.page_count):
-            page = doc.load_page(page_num)
-            page_text = page.get_text("text")
-            if page_text.strip():
-                text += f"\n--- Page {page_num + 1} ---\n{page_text}"
-            else:
-                images = convert_from_path(
-                    str(pdf_path),
-                    first_page=page_num+1,
-                    last_page=page_num+1,
-                    poppler_path=r"poppler-24.08.0\Library\bin"
-                )                
-                if images:
-                    ocr_text = pytesseract.image_to_string(images[0])
-                    if ocr_text.strip():
-                        text += f"\n--- Page {page_num + 1} [OCR] ---\n{ocr_text}"
-        return text.strip()
-    except Exception as e:
-        logger.error(f"OCR error in PDF: {e}")
-        raise HTTPException(status_code=500, detail=f"OCR PDF error: {str(e)}")
-
-def extract_text_from_docx(file_path: Path) -> str:
-    try:
-        doc = docx.Document(str(file_path))
-        text = "\n".join([para.text for para in doc.paragraphs if para.text.strip()])
-        return text
-    except Exception as e:
-        logger.error(f"Word file error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to extract text from Word document")
-
-def extract_text_from_excel(file_path: Path) -> str:
-    try:
-        wb = openpyxl.load_workbook(file_path, data_only=True)
-        text = ""
-        for sheet in wb.worksheets:
-            for row in sheet.iter_rows():
-                row_text = [str(cell.value) if cell.value is not None else "" for cell in row]
-                if any(cell.strip() for cell in row_text):
-                    text += "\t".join(row_text) + "\n"
-        return text.strip()
-    except Exception as e:
-        logger.error(f"Excel file error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to extract text from Excel file")
-
-def extract_text_from_ppt(file_path: Path) -> str:
-    try:
-        prs = Presentation(str(file_path))
-        text = ""
-        for slide_num, slide in enumerate(prs.slides):
-            slide_text = []
-            for shape in slide.shapes:
-                if hasattr(shape, "has_text_frame") and shape.has_text_frame and shape.text_frame.text.strip():
-                    slide_text.append(shape.text_frame.text)
-            if slide_text:
-                text += f"\n--- Slide {slide_num + 1} ---\n" + "\n".join(slide_text)
-        return text.strip()
-    except Exception as e:
-        logger.error(f"PPT file error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to extract text from PowerPoint")
-
 def save_vector_db():
     VECTOR_DB_DIR.mkdir(exist_ok=True)
-    if faiss_index is not None:
+    if faiss_index is not None and faiss_index.ntotal > 0:
         faiss.write_index(faiss_index, str(FAISS_INDEX_PATH))
     with open(METADATA_PATH, "wb") as f:
         pickle.dump({"chunks": chunks, "metadata": metadata}, f)
@@ -692,13 +575,23 @@ def save_vector_db():
 def load_vector_db():
     global faiss_index, chunks, metadata
     if FAISS_INDEX_PATH.exists() and METADATA_PATH.exists():
-        faiss_index = faiss.read_index(str(FAISS_INDEX_PATH))
-        with open(METADATA_PATH, "rb") as f:
-            data = pickle.load(f)
-            chunks[:] = data.get("chunks", [])
-            metadata[:] = data.get("metadata", [])
-        logger.info("Loaded FAISS index and metadata from disk")
-        return True
+        try:
+            faiss_index = faiss.read_index(str(FAISS_INDEX_PATH))
+            with open(METADATA_PATH, "rb") as f:
+                data = pickle.load(f)
+                chunks[:] = data.get("chunks", [])
+                metadata[:] = data.get("metadata", [])
+            if faiss_index is not None and faiss_index.ntotal == len(chunks):
+                logger.info(f"Loaded FAISS index with {faiss_index.ntotal} vectors and metadata from disk")
+                return True
+            else:
+                logger.warning("FAISS index and metadata mismatch or index is None. Re-initializing.")
+                initialize_index()
+                return False
+        except Exception as e:
+            logger.error(f"Error loading vector DB: {e}. Re-initializing.")
+            initialize_index()
+            return False
     return False
 
 @app.get("/health", response_model=HealthResponse)
@@ -728,6 +621,13 @@ async def upload_file(file: UploadFile = File(...)):
     try:
         with open(file_path, "wb") as f:
             f.write(contents)
+        
+        # Also upload to GCS
+        try:
+            upload_blob(GCS_BUCKET_NAME, str(file_path), file.filename)
+        except Exception as e:
+            logger.error(f"Failed to upload {file.filename} to GCS, but continuing with local processing. Error: {e}")
+
         chunks_added = await process_document_upload(file_path, file.filename)
         total_chunks = len(chunks)
         return UploadResponse(
@@ -740,7 +640,7 @@ async def upload_file(file: UploadFile = File(...)):
         if file_path.exists():
             try:
                 file_path.unlink()
-            except:
+            except Exception:
                 pass
         logger.error(f"Upload failed for {file.filename}: {e}")
         raise
@@ -756,7 +656,7 @@ async def ask_question(request: AskRequest):
     
     # Check if we have documents
     if faiss_index is None or faiss_index.ntotal == 0:
-        raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload some PDFs first.")
+        raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload some files first.")
     
     try:
         # Generate question embedding
@@ -777,7 +677,7 @@ async def ask_question(request: AskRequest):
         sources = set()
         
         for i, idx in enumerate(indices[0]):
-            if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:  # Lowered threshold
+            if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:  # Similarity threshold
                 chunk = chunks[idx]
                 chunk_metadata = metadata[idx]
                 relevant_chunks.append(f"[From {chunk_metadata['filename']}]: {chunk}")
@@ -804,7 +704,7 @@ async def ask_question(request: AskRequest):
             "content": f"Context:\n{full_context}\n\nQuestion: {question}"
         }]
         
-        answer = await query_groq(messages)
+        answer = await query_groq(messages=messages)
         
         return AskResponse(
             answer=answer,
@@ -824,7 +724,6 @@ async def generate_report(report_data: dict):
     try:
         # Create PDF
         from fpdf import FPDF
-        import base64
         
         pdf = FPDF()
         pdf.add_page()
@@ -832,55 +731,55 @@ async def generate_report(report_data: dict):
         
         # Add title
         pdf.set_font("Arial", 'B', 16)
-        pdf.cell(200, 10, txt=report_data.get('title', 'Meeting Summary Report'), ln=1, align='C')
+        pdf.cell(200, 10, text=report_data.get('title', 'Meeting Summary Report'), ln=1, align='C')
         pdf.set_font("Arial", size=12)
-        pdf.cell(200, 10, txt=f"Date: {report_data.get('date', '')}", ln=1)
+        pdf.cell(200, 10, text=f"Date: {report_data.get('date', '')}", ln=1)
         pdf.ln(10)
         
         # Add participants
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Participants", ln=1)
+        pdf.cell(200, 10, text="Participants", ln=1)
         pdf.set_font("Arial", size=12)
         
         for participant in report_data.get('participants', []):
-            pdf.cell(200, 10, txt=f"• {participant.get('name', '')} ({participant.get('sentiment', 'neutral')}): {participant.get('expectation', '')}", ln=1)
+            pdf.multi_cell(0, 10, text=f"• {participant.get('name', '')} ({participant.get('sentiment', 'neutral')}): {participant.get('expectation', '')}")
         
         pdf.ln(5)
         
         # Add summary
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Meeting Summary", ln=1)
+        pdf.cell(200, 10, text="Meeting Summary", ln=1)
         pdf.set_font("Arial", size=12)
-        pdf.multi_cell(0, 10, txt=report_data.get('summary', 'No summary available'))
+        pdf.multi_cell(0, 10, text=report_data.get('summary', 'No summary available'))
         pdf.ln(5)
         
         # Add action items
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Action Items", ln=1)
+        pdf.cell(200, 10, text="Action Items", ln=1)
         pdf.set_font("Arial", size=12)
         
         for item in report_data.get('actionItems', []):
-            pdf.cell(200, 10, txt=f"• {item}", ln=1)
+            pdf.multi_cell(0, 10, text=f"• {item}")
         
         pdf.ln(5)
         
         # Add Q&A
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Questions & Answers", ln=1)
+        pdf.cell(200, 10, text="Questions & Answers", ln=1)
         pdf.set_font("Arial", size=12)
         
         qa_items = report_data.get('qa', [])
         for i, item in enumerate(qa_items):
             if item['type'] == 'question':
                 pdf.set_font("Arial", 'B', 12)
-                pdf.cell(200, 10, txt=f"Q: {item['text']}", ln=1)
+                pdf.multi_cell(0, 10, text=f"Q: {item['text']}")
             else:
                 pdf.set_font("Arial", size=12)
-                pdf.multi_cell(0, 10, txt=f"A: {item['text']}")
+                pdf.multi_cell(0, 10, text=f"A: {item['text']}")
                 pdf.ln(5)
         
         # Generate PDF bytes
-        pdf_bytes = pdf.output(dest='S').encode('latin1')
+        pdf_bytes = pdf.output(dest='S')
         
         return StreamingResponse(
             io.BytesIO(pdf_bytes),
@@ -916,7 +815,7 @@ async def generate_questions(request: GenerateQuestionsRequest):
         
         # Search for similar chunks
         k = min(TOP_K * 2, faiss_index.ntotal)  # Get more chunks for question generation
-        scores, indices = faiss_index.search(context_embedding, k)
+        scores, indices = faiss_index.search(context_embedding, k) # type: ignore
         
         # Collect relevant chunks
         relevant_chunks = []
@@ -937,7 +836,7 @@ async def generate_questions(request: GenerateQuestionsRequest):
             "content": f"Context:\n{full_context}\n\nGenerate {num_questions} relevant questions that would be valuable to ask next. Format each question on a new line."
         }]
         
-        questions_text = await query_groq(messages, max_tokens=500)
+        questions_text = await query_groq(messages=messages, max_tokens=500)
         
         # Parse questions
         questions = [q.strip() for q in questions_text.split('\n') if q.strip()]
@@ -955,7 +854,8 @@ async def generate_questions(request: GenerateQuestionsRequest):
                 if question_bank_questions:
                     try:
                         # Get embeddings for all questions
-                        question_embeddings = await get_embeddings(question_bank_questions + questions)
+                        all_q_for_embedding = question_bank_questions + questions
+                        question_embeddings = await get_embeddings(all_q_for_embedding)
                         
                         # The first N embeddings are from the question bank, the rest are our generated questions
                         question_bank_embeddings = question_embeddings[:len(question_bank_questions)]
@@ -978,12 +878,11 @@ async def generate_questions(request: GenerateQuestionsRequest):
                         logger.error(f"Error processing question bank embeddings: {e}")
                         # Continue without golden question if there's an error
                         golden_question = None
-
             except Exception as e:
-                    logger.error(f"Error processing question bank embeddings: {e}")
-                        # Continue without golden question if there's an error
-                    golden_question = None
-        
+                logger.error(f"Error reading or processing question bank file: {e}")
+                # Continue without golden question if there's an error
+                golden_question = None
+
         return QuestionsResponse(
             questions=questions,
             golden_question=golden_question
@@ -1012,7 +911,7 @@ async def generate_followups(request: FollowUpRequest):
             "content": f"Original Question: {question}\n\nAnswer: {answer}\n\nGenerate {num_followups} relevant follow-up questions that would naturally come next in the conversation. Format each question on a new line."
         }]
         
-        followups_text = await query_groq(messages, max_tokens=500)
+        followups_text = await query_groq(messages=messages, max_tokens=500)
         
         # Parse follow-ups
         followups = [f.strip() for f in followups_text.split('\n') if f.strip()]
@@ -1025,20 +924,21 @@ async def generate_followups(request: FollowUpRequest):
         raise HTTPException(status_code=500, detail=f"Failed to generate follow-ups: {str(e)}")
 
 @app.post("/generate_insights", response_model=MeetingInsights)
-async def generate_insights(transcript: str):
+async def generate_insights(transcript_request: dict):
     """Generate meeting insights including participants, sentiments, and action items"""
-    if not transcript.strip():
+    transcript = transcript_request.get("transcript", "").strip()
+    if not transcript:
         raise HTTPException(status_code=400, detail="Transcript cannot be empty")
     
     try:
         # Generate participants list
         participants_prompt = f"Extract all participant names from this meeting transcript. Return as a comma-separated list:\n\n{transcript}"
-        participants_response = await query_groq([{"role": "user", "content": participants_prompt}])
+        participants_response = await query_groq(messages=[{"role": "user", "content": participants_prompt}])
         participants = [p.strip() for p in participants_response.split(',') if p.strip()]
         
         # Generate sentiments
         sentiments_prompt = f"Analyze the sentiment of each participant in this meeting. Return as JSON with participant names as keys and sentiment (positive/neutral/negative) as values:\n\n{transcript}"
-        sentiments_response = await query_groq([{"role": "user", "content": sentiments_prompt}])
+        sentiments_response = await query_groq(messages=[{"role": "user", "content": sentiments_prompt}])
         try:
             sentiments = json.loads(sentiments_response)
         except json.JSONDecodeError:
@@ -1046,7 +946,7 @@ async def generate_insights(transcript: str):
         
         # Generate expectations
         expectations_prompt = f"Analyze what each participant wants or expects from this meeting based on their statements. Return as JSON with participant names as keys and their expectations as values:\n\n{transcript}"
-        expectations_response = await query_groq([{"role": "user", "content": expectations_prompt}])
+        expectations_response = await query_groq(messages=[{"role": "user", "content": expectations_prompt}])
         try:
             expectations = json.loads(expectations_response)
         except json.JSONDecodeError:
@@ -1054,12 +954,12 @@ async def generate_insights(transcript: str):
         
         # Generate action items
         action_prompt = f"Extract clear action items from this meeting transcript. Return as a numbered list:\n\n{transcript}"
-        action_response = await query_groq([{"role": "user", "content": action_prompt}])
+        action_response = await query_groq(messages=[{"role": "user", "content": action_prompt}])
         action_items = [a.strip() for a in action_response.split('\n') if a.strip()]
         
         # Generate meeting summary
         summary_prompt = f"Summarize the key points and outcomes of this meeting in 3-4 sentences:\n\n{transcript}"
-        meeting_summary = await query_groq([{"role": "user", "content": summary_prompt}])
+        meeting_summary = await query_groq(messages=[{"role": "user", "content": summary_prompt}])
         
         return MeetingInsights(
             participants=participants,
@@ -1110,26 +1010,27 @@ async def clear_all_data():
     
     try:
         # Clear in-memory data
-        if faiss_index is not None:
-            faiss_index.reset()
-        chunks.clear()
-        metadata.clear()
+        initialize_index() # Resets index, chunks, metadata
         
-        # Clear document files
+        # Clear document files from local disk
         deleted_files = []
         if DOC_DIR.exists():
-            for file in DOC_DIR.glob("*"):
-                if file.suffix.lower() in ALLOWED_EXTENSIONS:
+            for file_path in DOC_DIR.glob("*"):
+                if file_path.suffix.lower() in ALLOWED_EXTENSIONS:
                     try:
-                        file.unlink()
-                        deleted_files.append(file.name)
+                        file_path.unlink()
+                        deleted_files.append(file_path.name)
                     except Exception as e:
-                        logger.warning(f"Failed to delete {file}: {e}")
+                        logger.warning(f"Failed to delete local file {file_path.name}: {e}")
 
+        # Clear vector DB files
+        if FAISS_INDEX_PATH.exists():
+            FAISS_INDEX_PATH.unlink()
+        if METADATA_PATH.exists():
+            METADATA_PATH.unlink()
         
-        logger.info("Cleared all data")
-        save_vector_db()
-        return {"message": "Successfully cleared all data"}
+        logger.info("Cleared all data, including local files and vector database.")
+        return {"message": "Successfully cleared all data", "deleted_files": deleted_files}
         
     except Exception as e:
         logger.error(f"Error clearing data: {e}")
@@ -1142,51 +1043,54 @@ async def delete_document(filename: str):
 
     file_path = DOC_DIR / filename
 
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="File not found")
+    if not any(meta['filename'] == filename for meta in metadata):
+        raise HTTPException(status_code=404, detail=f"File '{filename}' not found in metadata. It may have been deleted or never processed.")
 
-    try:
-        # Remove local file
-        file_path.unlink()
+    # Remove chunks and metadata related to this file
+    indices_to_remove = {i for i, meta in enumerate(metadata) if meta["filename"] == filename}
 
-        # Remove from GCS
+    if not indices_to_remove:
+        # If file exists locally but has no chunks, just delete it
+        if file_path.exists():
+            file_path.unlink()
         try:
             delete_blob(GCS_BUCKET_NAME, filename)
         except Exception as e:
-            logger.warning(f"Failed to delete {filename} from GCS: {e}")
+             logger.warning(f"Could not delete {filename} from GCS (it may not exist there): {e}")
+        return {"message": f"File '{filename}' deleted successfully (no chunks were associated with it)."}
 
-        # Remove chunks related to this file
-        indices_to_remove = [i for i, meta in enumerate(metadata) if meta["filename"] == filename]
+    # Rebuild index and lists without the specified file's data
+    new_chunks = [chunk for i, chunk in enumerate(chunks) if i not in indices_to_remove]
+    new_metadata = [meta for i, meta in enumerate(metadata) if i not in indices_to_remove]
+    
+    chunks[:] = new_chunks
+    metadata[:] = new_metadata
+    
+    # Rebuild FAISS index
+    if chunks:
+        embeddings = await get_embeddings(chunks)
+        if embeddings.ndim == 1:
+            embeddings = embeddings.reshape(1, -1)
+        faiss.normalize_L2(embeddings)
+        new_index = faiss.IndexFlatIP(384)
+        new_index.add(x=embeddings) # type: ignore
+        faiss_index = new_index
+    else:
+        # If no chunks left, re-initialize everything
+        initialize_index()
 
-        if not indices_to_remove:
-            save_vector_db()
-            return {"message": f"File '{filename}' deleted successfully (no chunks found)"}
-
-        # Remove in reverse order to maintain indices
-        for i in reversed(indices_to_remove):
-            del chunks[i]
-            del metadata[i]
-
-        # Rebuild FAISS index if we have remaining chunks
-        if chunks:
-            embeddings = await get_embeddings(chunks)
-            if embeddings.ndim == 1:
-                embeddings = embeddings.reshape(1, -1)
-            faiss.normalize_L2(embeddings)
-            new_index = faiss.IndexFlatIP(384)
-            new_index.add(x=embeddings) # type: ignore
-            faiss_index = new_index
-        else:
-            initialize_index()
-
-        logger.info(f"Deleted document {filename} and {len(indices_to_remove)} chunks")
-        save_vector_db()
-
-        return {"message": f"File '{filename}' deleted successfully", "chunks_removed": len(indices_to_remove)}
-
+    # Remove local file and GCS blob
+    if file_path.exists():
+        file_path.unlink()
+    try:
+        delete_blob(GCS_BUCKET_NAME, filename)
     except Exception as e:
-        logger.error(f"Error deleting file {filename}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to delete file: {str(e)}")
+        logger.warning(f"Failed to delete {filename} from GCS: {e}")
+    
+    save_vector_db()
+    logger.info(f"Deleted document {filename} and {len(indices_to_remove)} chunks")
+    return {"message": f"File '{filename}' deleted successfully", "chunks_removed": len(indices_to_remove)}
+
 
 @app.post("/ask/stream")
 async def ask_question_stream(request: AskRequest):
@@ -1195,14 +1099,15 @@ async def ask_question_stream(request: AskRequest):
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty")
     if faiss_index is None or faiss_index.ntotal == 0:
-        raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload some PDFs first.")
+        raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload a file first.")
 
     # Generate question embedding and find relevant chunks
     question_embedding = await get_embeddings([question])
     if question_embedding.ndim == 1:
         question_embedding = question_embedding.reshape(1, -1)
     faiss.normalize_L2(question_embedding)
-    scores, indices = faiss_index.search(question_embedding, min(TOP_K, faiss_index.ntotal))
+    k = min(TOP_K, faiss_index.ntotal)
+    scores, indices = faiss_index.search(question_embedding, k) # type: ignore
     relevant_chunks = []
     sources = set()
     for i, idx in enumerate(indices[0]):
@@ -1221,7 +1126,7 @@ async def ask_question_stream(request: AskRequest):
     async def groq_stream():
         system_prompt = """You are SpikedAI's Sales Assistant. Use the provided context to answer questions accurately and concisely. 
 If the context doesn't contain enough information to answer the question, say so clearly- but still answer the question in the way it makes sense. 
-Focus on being helpful and provide actionable insights when possible. Stick to the ducument context and do not make up information.
+Focus on being helpful and provide actionable insights when possible. Stick to the document context and do not make up information.
 Always cite which document or source your information comes from when possible.
 End with a section: '💡 You might also ask:' listing 2–4 short follow-up questions a customer might be interested in. Format clearly.
 """
@@ -1247,6 +1152,7 @@ End with a section: '💡 You might also ask:' listing 2–4 short follow-up que
                         "stream": True
                     }
                 ) as response:
+                    response.raise_for_status()
                     async for line in response.aiter_lines():
                         if line.startswith("data: "):
                             data = line[6:]
@@ -1254,11 +1160,15 @@ End with a section: '💡 You might also ask:' listing 2–4 short follow-up que
                                 break
                             try:
                                 chunk = json.loads(data)
-                                delta = chunk["choices"][0]["delta"]
-                                if "content" in delta:
-                                    yield delta["content"]
-                            except Exception:
+                                if chunk["choices"]:
+                                    delta = chunk["choices"][0]["delta"]
+                                    if "content" in delta:
+                                        yield delta["content"]
+                            except (json.JSONDecodeError, KeyError):
                                 continue
+        except httpx.HTTPStatusError as e:
+             logger.error(f"Streaming failed with status {e.response.status_code}")
+             yield f"\n[Error: The request to the language model failed with status code {e.response.status_code}. Please check the server logs.]\n"
         except Exception as e:
             logger.error(f"Streaming error: {e}")
             yield "\n[Error streaming response]\n"
@@ -1279,7 +1189,7 @@ async def general_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unexpected error: {str(exc)}", exc_info=True)
     return JSONResponse(
         status_code=500,
-        content={"error": "Internal server error", "status_code": 500}
+        content={"error": "Internal server error", "details": str(exc), "status_code": 500}
     )
 
 @app.delete("/documents")
@@ -1290,6 +1200,9 @@ async def delete_all_documents():
     global faiss_index, chunks, metadata
 
     try:
+        # Clear in-memory data
+        initialize_index()
+
         # Remove all document files
         deleted_files = []
         if DOC_DIR.exists():
@@ -1300,12 +1213,6 @@ async def delete_all_documents():
                         deleted_files.append(file.name)
                     except Exception as e:
                         logger.warning(f"Failed to delete {file}: {e}")
-
-        # Clear in-memory data
-        if faiss_index is not None:
-            faiss_index.reset()
-        chunks.clear()
-        metadata.clear()
 
         # Remove vector DB files
         if FAISS_INDEX_PATH.exists():
