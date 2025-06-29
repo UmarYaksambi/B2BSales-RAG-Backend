@@ -57,5 +57,5 @@ deploy.sh
 
 pdfs/
 data/
-
+spikedAI/
 groq-key.txt
