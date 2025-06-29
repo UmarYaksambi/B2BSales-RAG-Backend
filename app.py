@@ -1,4 +1,5 @@
 import os
+import sys
 import asyncio
 import logging
 from pathlib import Path
@@ -11,192 +12,232 @@ import pickle
 from fpdf import FPDF
 import io
 import tempfile
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse, FileResponse
+
 from PIL import Image
 from pdf2image import convert_from_path
 import pytesseract
 import docx
 import openpyxl
 from pptx import Presentation
-
 import faiss
 import numpy as np
 import tiktoken
 import fitz  # PyMuPDF
 import torch
 from transformers import AutoTokenizer, AutoModel
-from fastapi import FastAPI, HTTPException, UploadFile, File, Request
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 import httpx
 from google.cloud import storage
-from google.api_core.exceptions import GoogleAPIError
-from dotenv import load_dotenv
+from google.api_core.exceptions import GoogleAPIError, NotFound
 
-load_dotenv()
-
-logging.basicConfig(level=logging.INFO)
+# --- Logging Setup ---
+# Configure logging to be more verbose, especially for startup.
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    stream=sys.stdout
+)
 logger = logging.getLogger(__name__)
 
-# Configuration
-GCS_BUCKET_NAME = "spikedai-bucket-one"
-DOC_DIR = Path("./data")
-VECTOR_DB_DIR = Path("./vector_db")
+# --- Configuration ---
+GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "spikedai-bucket-one")
+VECTOR_DB_DIR = Path("./vector_db_local_cache") # Use a local dir as a temporary cache
+
+# Ensure necessary local cache directory exists at startup
+VECTOR_DB_DIR.mkdir(exist_ok=True)
+
+# Define local and GCS paths for the vector store
 FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
 METADATA_PATH = VECTOR_DB_DIR / "metadata.pkl"
+GCS_INDEX_BLOB_NAME = "vector_store/faiss_index.bin"
+GCS_METADATA_BLOB_NAME = "vector_store/metadata.pkl"
+GCS_DOCS_PREFIX = "documents/"
+
 CHUNK_SIZE = 500
 OVERLAP_SIZE = 50
 TOP_K = 4
 EMBEDDING_MODEL = "intfloat/e5-small-v2"
-GROQ_MODEL = "llama-3.3-70b-versatile" 
+GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-
-# Allowed file extensions
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"}
 
-# API Keys
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+# --- API Keys & Global State ---
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 
 if not GROQ_API_KEY:
-    logger.warning("GROQ_API_KEY not set - chat completions will fail")
+    logger.warning("GROQ_API_KEY environment variable not set. Chat completions will fail.")
+logger.info(f"GROQ_API_KEY starts with: {GROQ_API_KEY[:6] if GROQ_API_KEY else 'NOT SET'}")
 
-# Global variables
 tokenizer = tiktoken.get_encoding("cl100k_base")
 faiss_index: Optional[faiss.IndexFlatIP] = None
 chunks: List[str] = []
 metadata: List[dict] = []
-
-# Initialize embedding model
 embedding_tokenizer = None
 embedding_model = None
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+gcs_client = None
 
-def get_gcs_client():
-    try:
-        return storage.Client()
-    except Exception as e:
-        logger.error(f"Failed to initialize GCS client: {e}")
-        raise
+# --- GCS Client Singleton ---
+def get_gcs_client() -> storage.Client:
+    """Initializes and returns a thread-safe GCS client."""
+    global gcs_client
+    if gcs_client is None:
+        try:
+            logger.info("Initializing Google Cloud Storage client.")
+            gcs_client = storage.Client()
+        except Exception as e:
+            logger.error(f"FATAL: Failed to initialize GCS client: {e}", exc_info=True)
+            raise
+    return gcs_client
 
-def upload_blob(bucket_name: str, source_file_path: str, destination_blob_name: str):
-    client = get_gcs_client()
-    try:
-        bucket = client.bucket(bucket_name)
-        blob = bucket.blob(destination_blob_name)
-        blob.upload_from_filename(source_file_path)
-        logger.info(f"File {source_file_path} uploaded to gs://{bucket_name}/{destination_blob_name}.")
-    except GoogleAPIError as e:
-        logger.error(f"GCS upload error: {e}")
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error uploading to GCS: {e}")
-        raise
-
-def download_blob(bucket_name: str, blob_name: str, destination_file_path: str):
-    client = get_gcs_client()
-    try:
-        bucket = client.bucket(bucket_name)
-        blob = bucket.blob(blob_name)
-        blob.download_to_filename(destination_file_path)
-        logger.info(f"Blob gs://{bucket_name}/{blob_name} downloaded to {destination_file_path}.")
-    except GoogleAPIError as e:
-        logger.error(f"GCS download error: {e}")
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error downloading from GCS: {e}")
-        raise
-
-def delete_blob(bucket_name: str, blob_name: str):
-    client = get_gcs_client()
-    try:
-        bucket = client.bucket(bucket_name)
-        blob = bucket.blob(blob_name)
-        blob.reload()
-        blob.delete(if_generation_match=blob.generation)
-        logger.info(f"Blob gs://{bucket_name}/{blob_name} deleted (generation {blob.generation}).")
-    except GoogleAPIError as e:
-        logger.error(f"GCS delete error: {e}")
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error deleting from GCS: {e}")
-        raise
+# --- Core Application Logic ---
 
 def initialize_embedding_model():
+    """Loads the sentence-transformer model into memory."""
     global embedding_tokenizer, embedding_model
     try:
-        logger.info(f"Loading embedding model {EMBEDDING_MODEL} on {device}")
+        logger.info(f"Loading embedding model '{EMBEDDING_MODEL}' onto device '{device}'")
         embedding_tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL)
-        embedding_model = AutoModel.from_pretrained(EMBEDDING_MODEL)
-        embedding_model.to(device)
-        embedding_model.eval()
-        logger.info("Embedding model loaded successfully")
+        embedding_model = AutoModel.from_pretrained(EMBEDDING_MODEL).to(device).eval()
+        logger.info("Embedding model loaded successfully.")
     except Exception as e:
-        logger.error(f"Failed to load embedding model: {e}")
-        raise RuntimeError(f"Could not initialize embedding model: {str(e)}")
+        logger.error(f"Failed to load embedding model: {e}", exc_info=True)
+        raise RuntimeError(f"Could not initialize embedding model: {e}")
 
 def average_pool(last_hidden_states, attention_mask):
+    """Pools the output of the transformer model to get a single sentence embedding."""
     last_hidden = last_hidden_states.masked_fill(~attention_mask[..., None].bool(), 0.0)
     return last_hidden.sum(dim=1) / attention_mask.sum(dim=1)[..., None]
 
 async def get_embeddings(texts: List[str]) -> np.ndarray:
+    """Generates embeddings for a list of texts."""
     if embedding_model is None or embedding_tokenizer is None:
-        raise HTTPException(status_code=500, detail="Embedding model not initialized")
+        raise HTTPException(status_code=500, detail="Embedding model not initialized.")
+    if not texts:
+        return np.array([])
     
-    if not texts or len(texts) == 0:
-        raise HTTPException(status_code=400, detail="No texts provided for embedding")
+    prefixed_texts = [f"passage: {text.strip()}" for text in texts if text and text.strip()]
+    if not prefixed_texts:
+        return np.array([])
+        
+    batch_dict = embedding_tokenizer(prefixed_texts, max_length=512, padding=True, truncation=True, return_tensors='pt').to(device)
+    with torch.no_grad():
+        outputs = embedding_model(**batch_dict)
+    embeddings = average_pool(outputs.last_hidden_state, batch_dict['attention_mask'])
+    embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
+    return embeddings.cpu().numpy().astype(np.float32)
+
+def initialize_index():
+    """Creates a new, empty FAISS index."""
+    global faiss_index, chunks, metadata
+    logger.info("Initializing new, empty FAISS index.")
+    faiss_index = faiss.IndexFlatIP(384)
+    faiss_index = faiss.IndexIDMap(faiss_index) # Use IndexIDMap to allow deletion by ID
+    chunks = []
+    metadata = []
+
+def save_vector_db_to_gcs():
+    """Saves the current index and metadata to local files, then uploads to GCS."""
+    logger.info("Attempting to save vector database to GCS...")
+    
+    if faiss_index is None or faiss_index.ntotal == 0:
+        logger.warning("Skipping save to GCS because index is empty.")
+        # Optional: could delete the blobs from GCS here to reflect the empty state
+        return
+
+    try:
+        logger.info(f"Saving FAISS index with {faiss_index.ntotal} vectors locally.")
+        faiss.write_index(faiss_index, str(FAISS_INDEX_PATH))
+
+        logger.info(f"Saving metadata for {len(metadata)} chunks locally.")
+        with open(METADATA_PATH, "wb") as f:
+            pickle.dump({"chunks": chunks, "metadata": metadata}, f)
+        
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        
+        index_blob = bucket.blob(GCS_INDEX_BLOB_NAME)
+        index_blob.upload_from_filename(str(FAISS_INDEX_PATH))
+        logger.info(f"Uploaded index to gs://{GCS_BUCKET_NAME}/{GCS_INDEX_BLOB_NAME}")
+        
+        metadata_blob = bucket.blob(GCS_METADATA_BLOB_NAME)
+        metadata_blob.upload_from_filename(str(METADATA_PATH))
+        logger.info(f"Uploaded metadata to gs://{GCS_BUCKET_NAME}/{GCS_METADATA_BLOB_NAME}")
+    except Exception as e:
+        logger.error(f"Failed to save vector DB to GCS: {e}", exc_info=True)
+
+def load_vector_db_from_gcs():
+    """Downloads index/metadata from GCS and loads them into memory."""
+    global faiss_index, chunks, metadata
+    logger.info("Attempting to load vector database from GCS...")
     
     try:
-        prefixed_texts = []
-        for text in texts:
-            if not text or not text.strip():
-                continue
-            prefix = "query: " if len(texts) == 1 else "passage: "
-            prefixed_texts.append(f"{prefix}{text.strip()}")
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
         
-        if not prefixed_texts:
-            raise HTTPException(status_code=400, detail="No valid texts after preprocessing")
+        index_blob = bucket.blob(GCS_INDEX_BLOB_NAME)
+        metadata_blob = bucket.blob(GCS_METADATA_BLOB_NAME)
         
-        batch_dict = embedding_tokenizer(
-            prefixed_texts, 
-            max_length=512, 
-            padding=True, 
-            truncation=True, 
-            return_tensors='pt'
-        )
+        if not index_blob.exists() or not metadata_blob.exists():
+            logger.warning("Vector DB not found in GCS. A new one will be created on first upload.")
+            return False
+
+        logger.info(f"Downloading index from gs://{GCS_BUCKET_NAME}/{GCS_INDEX_BLOB_NAME}")
+        index_blob.download_to_filename(str(FAISS_INDEX_PATH))
         
-        batch_dict = {k: v.to(device) for k, v in batch_dict.items()}
+        logger.info(f"Downloading metadata from gs://{GCS_BUCKET_NAME}/{GCS_METADATA_BLOB_NAME}")
+        metadata_blob.download_to_filename(str(METADATA_PATH))
+
+        faiss_index = faiss.read_index(str(FAISS_INDEX_PATH))
+        with open(METADATA_PATH, "rb") as f:
+            data = pickle.load(f)
+            chunks = data.get("chunks", [])
+            metadata = data.get("metadata", [])
         
-        with torch.no_grad():
-            outputs = embedding_model(**batch_dict)
-            embeddings = average_pool(outputs.last_hidden_state, batch_dict['attention_mask'])
+        if faiss_index is not None and faiss_index.ntotal == len(chunks) and len(chunks) == len(metadata):
+            logger.info(f"Successfully loaded FAISS index with {faiss_index.ntotal} vectors from GCS.")
+            return True
+        else:
+            logger.error("GCS vector DB is inconsistent. Index and metadata do not match. Starting fresh.")
+            return False
             
-        embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
-        embeddings_np = embeddings.cpu().numpy().astype(np.float32)
-        
-        logger.info(f"Generated embeddings shape: {embeddings_np.shape}")
-        return embeddings_np
-        
     except Exception as e:
-        logger.error(f"Error generating embeddings: {e}")
-        logger.error(f"Traceback: {traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate embeddings: {str(e)}")
+        logger.error(f"Failed to load vector DB from GCS: {e}", exc_info=True)
+        return False
+
+# --- Lifespan Management ---
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manages application startup and shutdown events."""
+    logger.info("API Lifespan: Startup sequence initiated.")
+    try:
+        initialize_embedding_model()
+        if not load_vector_db_from_gcs():
+            initialize_index()
+        logger.info("API Lifespan: Startup complete. Ready to serve requests.")
+        yield
+    except Exception as e:
+        logger.critical(f"API Lifespan: FATAL STARTUP ERROR: {e}", exc_info=True)
+        raise
+    finally:
+        logger.info("API Lifespan: Shutdown sequence initiated.")
+        save_vector_db_to_gcs()
+        logger.info("API Lifespan: Shutdown complete.")
+
+app = FastAPI(
+    title="Sales Assistant API",
+    version="3.0.0",
+    description="A robust, backend-only API for the Sales Assistant.",
+    lifespan=lifespan
+)
+
+# ... (Pydantic Models remain the same) ...
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
-    context: Optional[str] = None
-
-class GenerateQuestionsRequest(BaseModel):
-    context: str = Field(..., min_length=1)
-    num_questions: int = Field(4, ge=1, le=10)
-
-class FollowUpRequest(BaseModel):
-    question: str = Field(..., min_length=1)
-    answer: str = Field(..., min_length=1)
-    num_followups: int = Field(3, ge=1, le=5)
 
 class UploadResponse(BaseModel):
     message: str
@@ -207,1028 +248,229 @@ class UploadResponse(BaseModel):
 class AskResponse(BaseModel):
     answer: str
     question: str
-    chunks_used: int
     sources: List[str]
 
-class QuestionsResponse(BaseModel):
-    questions: List[str]
-    golden_question: Optional[str] = None
+# --- Text Extraction and Processing ---
 
-class FollowUpResponse(BaseModel):
-    followups: List[str]
-
-class DocumentInfo(BaseModel):
-    filename: str
-    chunk_count: int
-    upload_time: str
-
-class DocumentsResponse(BaseModel):
-    documents: List[DocumentInfo]
-    total_chunks: int
-
-class HealthResponse(BaseModel):
-    status: str
-    timestamp: str
-    embedding_model: str
-    device: str
-    total_documents: int
-    total_chunks: int
-
-class MeetingInsights(BaseModel):
-    participants: List[str]
-    sentiments: dict
-    expectations: dict
-    action_items: List[str]
-    meeting_summary: str
-
-def count_tokens(text: str) -> int:
-    try:
-        return len(tokenizer.encode(text))
-    except Exception as e:
-        logger.warning(f"Error counting tokens: {e}")
-        return len(text.split())
-
-def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = OVERLAP_SIZE) -> List[str]:
-    if not text or not text.strip():
-        return []
-    
-    try:
-        tokens = tokenizer.encode(text)
-        chunks = []
-        start = 0
-        
-        while start < len(tokens):
-            end = min(start + chunk_size, len(tokens))
-            chunk_tokens = tokens[start:end]
-            chunk_text = tokenizer.decode(chunk_tokens)
-            
-            if chunk_text.strip():
-                chunks.append(chunk_text.strip())
-            
-            if end >= len(tokens):
-                break
-            start = end - overlap
-        
-        return chunks
-    except Exception as e:
-        logger.error(f"Error chunking text: {e}")
-        words = text.split()
-        chunks = []
-        for i in range(0, len(words), chunk_size):
-            chunk = " ".join(words[i:i + chunk_size])
-            if chunk.strip():
-                chunks.append(chunk.strip())
-        return chunks
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    logger.info("Starting Sales Assistant API")
-    try:
-        initialize_embedding_model()
-        initialize_index()
-        DOC_DIR.mkdir(exist_ok=True)
-        VECTOR_DB_DIR.mkdir(exist_ok=True)
-
-        if not load_vector_db():
-            logger.info("No existing vector DB found. Processing documents from GCS to build a new one.")
-            try:
-                client = get_gcs_client()
-                bucket = client.bucket(GCS_BUCKET_NAME)
-                blobs = list(bucket.list_blobs())
-                for blob in blobs:
-                    if Path(blob.name).suffix.lower() in ALLOWED_EXTENSIONS:
-                        logger.info(f"Processing {blob.name} from GCS")
-                        with tempfile.NamedTemporaryFile(delete=False) as tmp:
-                            blob.download_to_filename(tmp.name)
-                            tmp_path = Path(tmp.name)
-                        try:
-                            await process_document_upload(tmp_path, blob.name)
-                        except Exception as e:
-                            logger.error(f"Failed to process {blob.name} from GCS: {e}")
-                        finally:
-                            tmp_path.unlink(missing_ok=True)
-            except Exception as e:
-                logger.error(f"Failed to process documents from GCS: {e}")
-        else:
-            logger.info("Loaded existing vector DB from disk")
-
-        logger.info("API startup complete")
-        yield
-    except Exception as e:
-        logger.error(f"Startup error: {e}")
-        raise
-    finally:
-        logger.info("Shutting down Sales Assistant API")
-        try:
-            save_vector_db()
-            logger.info("FAISS index and metadata saved to disk")
-        except Exception as e:
-            logger.error(f"Failed to save FAISS index and metadata: {e}")
-
-app = FastAPI(
-    title="Sales Assistant API", 
-    version="2.0.0", 
-    description="Sales Assistant API with e5-small-v2 embeddings",
-    lifespan=lifespan
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"]
-)
-
-app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
-
-@app.get("/", response_class=HTMLResponse)
-async def read_root(request: Request):
-    return templates.TemplateResponse("index_new.html", {"request": request})
-
-@app.get("/logo.jpg")
-async def get_logo():
-    return FileResponse("static/logo.jpg")
-
-def extract_text_from_pdf(pdf_path: Path) -> str:
-    try:
-        doc = fitz.Document(str(pdf_path))
-        text = ""
-        for page_num in range(doc.page_count):
-            page = doc.load_page(page_num)
-            page_text = page.get_text("text")
-            if page_text.strip():
-                text += f"\n--- Page {page_num + 1} ---\n{page_text}"
-            else:
-                images = convert_from_path(
-                    str(pdf_path),
-                    first_page=page_num+1,
-                    last_page=page_num+1,
-                    poppler_path=r"C:\Users\umary\poppler-24.08.0\Library\bin"
-                )                
-                if images:
-                    ocr_text = pytesseract.image_to_string(images[0])
-                    if ocr_text.strip():
-                        text += f"\n--- Page {page_num + 1} [OCR] ---\n{ocr_text}"
-        return text.strip()
-    except Exception as e:
-        logger.error(f"OCR error in PDF: {e}")
-        raise HTTPException(status_code=500, detail=f"OCR PDF error: {str(e)}")
-
-def extract_text_from_docx(file_path: Path) -> str:
-    try:
-        doc = docx.Document(str(file_path))
-        text = "\n".join([para.text for para in doc.paragraphs if para.text.strip()])
-        return text
-    except Exception as e:
-        logger.error(f"Word file error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to extract text from Word document")
-
-def extract_text_from_excel(file_path: Path) -> str:
-    try:
-        wb = openpyxl.load_workbook(file_path, data_only=True)
-        text = ""
-        for sheet in wb.worksheets:
-            for row in sheet.iter_rows():
-                row_text = [str(cell.value) if cell.value is not None else "" for cell in row]
-                if any(cell.strip() for cell in row_text):
-                    text += "\t".join(row_text) + "\n"
-        return text.strip()
-    except Exception as e:
-        logger.error(f"Excel file error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to extract text from Excel file")
-
-def extract_text_from_ppt(file_path: Path) -> str:
-    try:
-        prs = Presentation(str(file_path))
-        text = ""
-        for slide_num, slide in enumerate(prs.slides):
-            slide_text = []
-            for shape in slide.shapes:
-                if hasattr(shape, "has_text_frame") and shape.has_text_frame and shape.text_frame.text.strip(): # type: ignore
-                    slide_text.append(shape.text_frame.text) # type: ignore
-            if slide_text:
-                text += f"\n--- Slide {slide_num + 1} ---\n" + "\n".join(slide_text)
-        return text.strip()
-    except Exception as e:
-        logger.error(f"PPT file error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to extract text from PowerPoint")
+def chunk_text(text: str) -> List[str]:
+    """Chunks text into smaller pieces using a tokenizer."""
+    if not text: return []
+    tokens = tokenizer.encode(text)
+    chunks_by_tokens = [tokens[i:i + CHUNK_SIZE] for i in range(0, len(tokens), CHUNK_SIZE - OVERLAP_SIZE)]
+    return [tokenizer.decode(chunk) for chunk in chunks_by_tokens]
 
 def extract_text_from_file(file_path: Path) -> str:
+    """Extracts text from various file types, using OCR as a fallback for PDFs."""
     ext = file_path.suffix.lower()
+    text = ""
     try:
         if ext == ".pdf":
-            text = extract_text_from_pdf(file_path)
+            doc = fitz.Document(str(file_path))
+            for page in doc:
+                page_text = page.get_textpage().extractText()
+                page_num = page.number if page.number is not None else 0
+                if page_text and page_text.strip():
+                    text += f"\n--- Page {page_num + 1} ---\n{page_text}"
+                else: # Fallback to OCR for image-based pages
+                    images = convert_from_path(str(file_path), first_page=page_num + 1, last_page=page_num + 1)
+                    if images:
+                        ocr_text = pytesseract.image_to_string(images[0])
+                        if ocr_text and ocr_text.strip():
+                            text += f"\n--- Page {page_num + 1} [OCR] ---\n{ocr_text}"
         elif ext == ".docx":
-            text = extract_text_from_docx(file_path)
+            doc = docx.Document(str(file_path))
+            text = "\n".join([para.text for para in doc.paragraphs if para.text.strip()])
         elif ext in [".xlsx", ".xls"]:
-            text = extract_text_from_excel(file_path)
+            wb = openpyxl.load_workbook(file_path, data_only=True)
+            for sheet in wb.worksheets:
+                for row in sheet.iter_rows():
+                    row_text = [str(cell.value) for cell in row if cell.value is not None]
+                    if any(cell.strip() for cell in row_text): text += "\t".join(row_text) + "\n"
         elif ext in [".pptx", ".ppt"]:
-            text = extract_text_from_ppt(file_path)
+            prs = Presentation(str(file_path))
+            for slide in prs.slides:
+                slide_text = [
+                    shape.text_frame.text
+                    for shape in slide.shapes
+                    if hasattr(shape, "text_frame") and shape.text_frame is not None and hasattr(shape.text_frame, "text") and shape.text_frame.text and shape.text_frame.text.strip()
+                ]
+                if slide_text: text += "\n".join(slide_text) + "\n"
         else:
-            logger.warning(f"Unsupported file format: {ext}")
             raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
-        if not text or not text.strip():
-            logger.warning(f"No extractable text found in {file_path.name}")
+        
+        if not text.strip():
             raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
-        return text
+        return text.strip()
+
     except Exception as e:
-        logger.error(f"Failed to extract text from {file_path.name}: {e}")
-        raise
+        logger.error(f"Failed to extract text from {file_path.name}: {e}", exc_info=True)
+        if isinstance(e, HTTPException): raise
+        raise HTTPException(status_code=500, detail=f"Error processing file {file_path.name}")
 
-async def query_groq(messages: List[dict], temperature: float = 0.2, max_tokens: int = 2000, stream: bool = False) -> str:
-    if not GROQ_API_KEY:
-        raise HTTPException(status_code=500, detail="Groq API key not configured")
-
+async def query_groq(messages: List[dict]) -> str:
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post(
                 GROQ_API_URL,
-                headers={
-                    "Authorization": f"Bearer {GROQ_API_KEY}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "model": GROQ_MODEL,
-                    "messages": messages,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "top_p": 0.9,
-                    "stream": stream
-                }
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.2}
             )
-            
-            if response.status_code == 400:
-                error_detail = response.text
-                logger.error(f"Groq API 400 error: {error_detail}")
-                raise HTTPException(status_code=500, detail="Invalid request to language model API.")
-            
+            logger.info(f"Groq API response status: {response.status_code}")
+            logger.info(f"Groq API response body: {response.text}")
             response.raise_for_status()
-            data = response.json()
-            
-            if "choices" not in data or not data["choices"]:
-                logger.error(f"Invalid Groq response: {data}")
-                raise HTTPException(status_code=500, detail="Invalid response from language model")
-                
-            answer = data["choices"][0]["message"]["content"]
-            if not answer or not answer.strip():
-                raise HTTPException(status_code=500, detail="Empty response from language model")
-                
-            return answer.strip()
-            
-    except httpx.TimeoutException:
-        logger.error("Groq API timeout")
-        raise HTTPException(status_code=504, detail="Request timeout - please try again")
-    except httpx.HTTPStatusError as e:
-        logger.error(f"Groq API HTTP error: {e.response.status_code} - {e.response.text}")
-        if e.response.status_code == 429:
-            raise HTTPException(status_code=429, detail="Rate limit exceeded - please try again later")
-        raise HTTPException(status_code=500, detail=f"Language model API error: {e.response.status_code}")
-    except httpx.RequestError as e:
-        logger.error(f"Groq API request error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to connect to language model API")
+            return response.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:
-        logger.error(f"Unexpected error querying Groq: {e}")
-        logger.error(f"Traceback: {traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail="Unexpected error with language model API")
+        logger.error(f"Groq query failed: {e}")
+        raise HTTPException(status_code=502, detail="Failed to get response from language model.")
 
-def initialize_index() -> None:
-    global faiss_index, chunks, metadata
-    faiss_index = faiss.IndexFlatIP(384)
-    chunks = []
-    metadata = []
-    logger.info("Initialized FAISS index")
+# --- API Endpoints ---
+@app.get("/", summary="Health Check")
+def read_root():
+    """A simple endpoint to confirm the API is running."""
+    return {"status": "Sales Assistant API is online and running."}
 
-async def process_document_upload(file_path: Path, filename: str) -> int:
-    global faiss_index, chunks, metadata
-    
-    try:
-        text = extract_text_from_file(file_path)
-        if not text or not text.strip():
-            raise HTTPException(status_code=400, detail="No text found in document")
-        
-        text_chunks = chunk_text(text)
-        if not text_chunks:
-            raise HTTPException(status_code=400, detail="Failed to create chunks from document")
-        
-        logger.info(f"Created {len(text_chunks)} chunks from {filename}")
-        
-        embeddings = await get_embeddings(text_chunks)
-        
-        if embeddings.ndim == 1:
-            embeddings = embeddings.reshape(1, -1)
-        
-        faiss.normalize_L2(embeddings)
-        
-        if faiss_index is None:
-            initialize_index()
-        
-        faiss_index.add(embeddings) # type: ignore
-        
-        for i, chunk in enumerate(text_chunks):
-            chunks.append(chunk)
-            metadata.append({
-                "filename": filename,
-                "chunk_index": i,
-                "timestamp": datetime.now().isoformat(),
-                "token_count": count_tokens(chunk)
-            })
-        
-        logger.info(f"Added {len(text_chunks)} chunks from {filename}")
-        save_vector_db()
-        return len(text_chunks)
-        
-    except Exception as e:
-        logger.error(f"Error processing document {filename}: {e}")
-        logger.error(f"Traceback: {traceback.format_exc()}")
-        raise
-
-def save_vector_db():
-    VECTOR_DB_DIR.mkdir(exist_ok=True)
-    if faiss_index is not None and faiss_index.ntotal > 0:
-        faiss.write_index(faiss_index, str(FAISS_INDEX_PATH))
-    with open(METADATA_PATH, "wb") as f:
-        pickle.dump({"chunks": chunks, "metadata": metadata}, f)
-
-def load_vector_db():
-    global faiss_index, chunks, metadata
-    if FAISS_INDEX_PATH.exists() and METADATA_PATH.exists():
-        try:
-            faiss_index = faiss.read_index(str(FAISS_INDEX_PATH))
-            with open(METADATA_PATH, "rb") as f:
-                data = pickle.load(f)
-                chunks[:] = data.get("chunks", [])
-                metadata[:] = data.get("metadata", [])
-            if faiss_index is not None and faiss_index.ntotal == len(chunks):
-                logger.info(f"Loaded FAISS index with {faiss_index.ntotal} vectors and metadata from disk")
-                return True
-            else:
-                logger.warning("FAISS index and metadata mismatch or index is None. Re-initializing.")
-                initialize_index()
-                return False
-        except Exception as e:
-            logger.error(f"Error loading vector DB: {e}. Re-initializing.")
-            initialize_index()
-            return False
-    return False
-
-@app.get("/health", response_model=HealthResponse)
-async def health_check():
-    return HealthResponse(
-        status="healthy",
-        timestamp=datetime.now().isoformat(),
-        embedding_model=EMBEDDING_MODEL,
-        device=str(device),
-        total_documents=len(set(meta["filename"] for meta in metadata)),
-        total_chunks=len(chunks)
-    )
-
-@app.post("/upload", response_model=UploadResponse)
+@app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document")
 async def upload_file(file: UploadFile = File(...)):
+    """Handles document upload, processing, embedding, and indexing."""
     if not file.filename or Path(file.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Only PDF, DOCX, XLSX, XLS, PPTX, and PPT files are allowed")
+        raise HTTPException(status_code=400, detail="Unsupported file type.")
     
-    contents = await file.read()
-    if len(contents) > 200 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 200MB)")
-    
-    file_path = DOC_DIR / file.filename
-    if file_path.exists():
-        raise HTTPException(status_code=409, detail="File already exists")
-    
-    try:
-        # Ensure data directory exists
-        DOC_DIR.mkdir(exist_ok=True, parents=True)
-        
-        # Save file to data folder
-        with open(file_path, "wb") as f:
-            f.write(contents)
-        
-        # Upload to GCS if configured
+    # Check if a document with the same name already exists in the vector store
+    if any(meta['filename'] == file.filename for meta in metadata):
+        raise HTTPException(status_code=409, detail=f"Document '{file.filename}' already exists. Please delete it first if you want to re-upload.")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        file_path = Path(temp_dir) / file.filename
         try:
-            upload_blob(GCS_BUCKET_NAME, str(file_path), file.filename)
-        except Exception as e:
-            logger.error(f"Failed to upload {file.filename} to GCS, but continuing with local processing. Error: {e}")
+            with open(file_path, "wb") as f:
+                f.write(await file.read())
+            
+            logger.info(f"Temporarily saved uploaded file to {file_path}")
 
-        # Process and embed the document
-        chunks_added = await process_document_upload(file_path, file.filename)
-        total_chunks = len(chunks)
-        
-        # Save the updated vector DB
-        save_vector_db()
-        
-        logger.info(f"Successfully processed and embedded {file.filename} with {chunks_added} chunks")
-        
-        return UploadResponse(
-            message="File uploaded, processed and embedded successfully",
-            filename=file.filename,
-            chunks_added=chunks_added,
-            total_chunks=total_chunks
-        )
-    except Exception as e:
-        if file_path.exists():
-            try:
-                file_path.unlink()
-            except Exception:
-                pass
-        logger.error(f"Upload failed for {file.filename}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to process file: {str(e)}")
+            # 1. Extract text
+            text = extract_text_from_file(file_path)
+            
+            # 2. Chunk text
+            text_chunks = chunk_text(text)
+            if not text_chunks:
+                raise HTTPException(status_code=400, detail="Failed to create text chunks from document.")
+            
+            # 3. Get embeddings
+            new_embeddings = await get_embeddings(text_chunks)
+            if new_embeddings.size == 0:
+                raise HTTPException(status_code=500, detail="Failed to generate embeddings.")
 
-@app.post("/ask", response_model=AskResponse)
-async def ask_question(request: AskRequest):
-    question = request.question.strip()
-    context = request.context or ""
-    
-    if not question:
-        raise HTTPException(status_code=400, detail="Question cannot be empty")
-    
-    if faiss_index is None or faiss_index.ntotal == 0:
-        raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload some files first.")
-    
-    try:
-        question_embedding = await get_embeddings([question])
-        
-        if question_embedding.ndim == 1:
-            question_embedding = question_embedding.reshape(1, -1)
-        
-        faiss.normalize_L2(question_embedding)
-        
-        k = min(TOP_K, faiss_index.ntotal)
-        scores, indices = faiss_index.search(question_embedding, k) # type: ignore
-        
-        relevant_chunks = []
-        sources = set()
-        
-        for i, idx in enumerate(indices[0]):
-            if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:
-                chunk = chunks[idx]
-                chunk_metadata = metadata[idx]
-                relevant_chunks.append(f"[From {chunk_metadata['filename']}]: {chunk}")
-                sources.add(chunk_metadata["filename"])
-        
-        if not relevant_chunks:
-            return AskResponse(
-                answer="I couldn't find relevant information in the uploaded documents to answer your question. Please try rephrasing your question or upload more relevant documents.",
-                question=question,
-                chunks_used=0,
-                sources=[]
+            # 4. Update index and metadata
+            start_index = len(chunks)
+            ids_to_add = np.arange(start_index, start_index + len(text_chunks)).astype('int64')
+            
+            faiss_index.add_with_ids(new_embeddings, ids_to_add)
+            
+            for i, chunk in enumerate(text_chunks):
+                chunk_id = start_index + i
+                chunks.append(chunk)
+                metadata.append({"id": chunk_id, "filename": file.filename})
+
+            # 5. Persist the new state to GCS
+            save_vector_db_to_gcs()
+
+            # 6. Upload the original document to GCS for backup
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            blob = bucket.blob(f"{GCS_DOCS_PREFIX}{file.filename}")
+            blob.upload_from_filename(str(file_path))
+            logger.info(f"Uploaded original document to gs://{GCS_BUCKET_NAME}/{blob.name}")
+
+            return UploadResponse(
+                message="File uploaded and processed successfully",
+                filename=file.filename,
+                chunks_added=len(text_chunks),
+                total_chunks=len(chunks)
             )
-        
-        document_context = "\n\n".join(relevant_chunks)
-        full_context = f"Meeting Context:\n{context}\n\nDocument Context:\n{document_context}"
-        
-        # Enhanced system prompt for detailed answers
-        system_prompt = """You are a sales expert assistant. Provide detailed, comprehensive answers to questions. 
-Your response should include:
-1. A detailed answer to the question
-2. If the question involves HealthAssist, include a MEDDPICC breakdown
-3. Always include a BANT analysis at the end
 
-Structure your response clearly with appropriate headings."""
-        
-        messages = [{
-            "role": "system",
-            "content": system_prompt
-        }, {
-            "role": "user",
-            "content": f"Context:\n{full_context}\n\nQuestion: {question}"
-        }]
-        
-        # Get the initial answer
-        base_answer = await query_groq(messages=messages)
-        
-        # Check if HealthAssist is mentioned and needs MEDDPICC
-        needs_meddpicc = "healthassist" in question.lower()
-        
-        # Construct the enhanced answer
-        enhanced_answer = f"""### Detailed Answer:\n{base_answer}\n\n"""
-        
-        if needs_meddpicc:
-            meddpicc_prompt = f"""Based on the context below, provide a MEDDPICC breakdown for HealthAssist:
-            
-Context: {document_context}
-
-Format as:
-- Metrics: 
-- Economic Buyer: 
-- Decision Criteria: 
-- Decision Process: 
-- Paper Process: 
-- Identify Pain: 
-- Champion: 
-- Competition:"""
-            
-            meddpicc_messages = [{
-                "role": "system",
-                "content": "You are a sales expert specializing in MEDDPICC qualification."
-            }, {
-                "role": "user",
-                "content": meddpicc_prompt
-            }]
-            
-            meddpicc_response = await query_groq(messages=meddpicc_messages)
-            enhanced_answer += f"""### MEDDPICC Breakdown for HealthAssist:\n{meddpicc_response}\n\n"""
-        
-        # Add BANT analysis
-        bant_prompt = f"""Provide a BANT analysis for this question:
-Question: {question}
-
-Context: {document_context}
-
-Format as:
-- Budget: 
-- Authority: 
-- Need: 
-- Timing:"""
-        
-        bant_messages = [{
-            "role": "system",
-            "content": "You are a sales expert specializing in BANT qualification."
-        }, {
-            "role": "user",
-            "content": bant_prompt
-        }]
-        
-        bant_response = await query_groq(messages=bant_messages)
-        enhanced_answer += f"""### BANT Analysis:\nBANT is a Sales qualification process that ensures your Sales team – SDRs, AEs, and leadership – are all speaking the same language. It forces the team to evaluate prospects following a defined criteria:\n{bant_response}"""
-        
-        return AskResponse(
-            answer=enhanced_answer,
-            question=question,
-            chunks_used=len(relevant_chunks),
-            sources=list(sources)
-        )
-        
-    except Exception as e:
-        logger.error(f"Error processing question: {e}")
-        logger.error(f"Traceback: {traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=f"Failed to process question: {str(e)}")
-
-@app.post("/generate_questions", response_model=QuestionsResponse)
-async def generate_questions(request: GenerateQuestionsRequest):
-    context = request.context.strip()
-    num_questions = request.num_questions
-    
-    if not context:
-        raise HTTPException(status_code=400, detail="Context cannot be empty")
-    
-    if faiss_index is None or faiss_index.ntotal == 0:
-        raise HTTPException(status_code=404, detail="No documents uploaded yet")
-    
-    try:
-        context_embedding = await get_embeddings([context])
-        
-        if context_embedding.ndim == 1:
-            context_embedding = context_embedding.reshape(1, -1)
-        
-        faiss.normalize_L2(context_embedding)
-        
-        k = min(TOP_K * 2, faiss_index.ntotal)
-        scores, indices = faiss_index.search(context_embedding, k) # type: ignore
-        
-        relevant_chunks = []
-        for i, idx in enumerate(indices[0]):
-            if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:
-                relevant_chunks.append(chunks[idx])
-        
-        document_context = "\n\n".join(relevant_chunks[:10])
-        full_context = f"Meeting Context:\n{context}\n\nDocument Context:\n{document_context}"
-        
-        messages = [{
-            "role": "system",
-            "content": "Generate insightful questions based on the provided context."
-        }, {
-            "role": "user",
-            "content": f"Context:\n{full_context}\n\nGenerate {num_questions} relevant questions that would be valuable to ask next. Format each question on a new line."
-        }]
-        
-        questions_text = await query_groq(messages=messages, max_tokens=500)
-        
-        questions = [q.strip() for q in questions_text.split('\n') if q.strip()]
-        questions = questions[:num_questions]
-
-        golden_question = None
-        question_bank_path = DOC_DIR / "Question_Bank.pdf"
-        if question_bank_path.exists():
-            try:
-                question_bank_text = extract_text_from_pdf(question_bank_path)
-                question_bank_questions = [q.strip() for q in question_bank_text.split('\n') if q.strip() and len(q) > 10]
-                
-                if question_bank_questions:
-                    try:
-                        all_q_for_embedding = question_bank_questions + questions
-                        question_embeddings = await get_embeddings(all_q_for_embedding)
-                        
-                        question_bank_embeddings = question_embeddings[:len(question_bank_questions)]
-                        generated_question_embeddings = question_embeddings[len(question_bank_questions):]
-                        
-                        max_similarity = -1
-                        best_question = None
-                        
-                        for i, bank_embedding in enumerate(question_bank_embeddings):
-                            for j, gen_embedding in enumerate(generated_question_embeddings):
-                                similarity = np.dot(bank_embedding, gen_embedding)
-                                if similarity > max_similarity:
-                                    max_similarity = similarity
-                                    best_question = question_bank_questions[i]
-                        
-                        if best_question and max_similarity > 0.5:
-                            golden_question = best_question
-                    except Exception as e:
-                        logger.error(f"Error processing question bank embeddings: {e}")
-                        golden_question = None
-            except Exception as e:
-                logger.error(f"Error reading or processing question bank file: {e}")
-                golden_question = None
-
-        return QuestionsResponse(
-            questions=questions,
-            golden_question=golden_question
-        )
-        
-    except Exception as e:
-        logger.error(f"Error generating questions: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate questions: {str(e)}")
-
-@app.post("/generate_followups", response_model=FollowUpResponse)
-async def generate_followups(request: FollowUpRequest):
-    question = request.question.strip()
-    answer = request.answer.strip()
-    num_followups = request.num_followups
-    
-    if not question or not answer:
-        raise HTTPException(status_code=400, detail="Question and answer cannot be empty")
-    
-    try:
-        messages = [{
-            "role": "system",
-            "content": "Generate insightful follow-up questions based on a question and its answer."
-        }, {
-            "role": "user",
-            "content": f"Original Question: {question}\n\nAnswer: {answer}\n\nGenerate {num_followups} relevant follow-up questions that would naturally come next in the conversation. Format each question on a new line."
-        }]
-        
-        followups_text = await query_groq(messages=messages, max_tokens=500)
-        
-        followups = [f.strip() for f in followups_text.split('\n') if f.strip()]
-        followups = followups[:num_followups]
-        
-        return FollowUpResponse(followups=followups)
-        
-    except Exception as e:
-        logger.error(f"Error generating follow-ups: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate follow-ups: {str(e)}")
-
-@app.post("/generate_insights", response_model=MeetingInsights)
-async def generate_insights(transcript_request: dict):
-    transcript = transcript_request.get("transcript", "").strip()
-    if not transcript:
-        raise HTTPException(status_code=400, detail="Transcript cannot be empty")
-    
-    try:
-        participants_prompt = f"Extract all participant names from this meeting transcript. Return as a comma-separated list:\n\n{transcript}"
-        participants_response = await query_groq(messages=[{"role": "user", "content": participants_prompt}])
-        participants = [p.strip() for p in participants_response.split(',') if p.strip()]
-        
-        sentiments_prompt = f"Analyze the sentiment of each participant in this meeting. Return as JSON with participant names as keys and sentiment (positive/neutral/negative) as values:\n\n{transcript}"
-        sentiments_response = await query_groq(messages=[{"role": "user", "content": sentiments_prompt}])
-        try:
-            sentiments = json.loads(sentiments_response)
-        except json.JSONDecodeError:
-            sentiments = {p: "neutral" for p in participants}
-        
-        expectations_prompt = f"Analyze what each participant wants or expects from this meeting based on their statements. Return as JSON with participant names as keys and their expectations as values:\n\n{transcript}"
-        expectations_response = await query_groq(messages=[{"role": "user", "content": expectations_prompt}])
-        try:
-            expectations = json.loads(expectations_response)
-        except json.JSONDecodeError:
-            expectations = {p: "Not specified" for p in participants}
-        
-        action_prompt = f"Extract clear action items from this meeting transcript. Return as a numbered list:\n\n{transcript}"
-        action_response = await query_groq(messages=[{"role": "user", "content": action_prompt}])
-        action_items = [a.strip() for a in action_response.split('\n') if a.strip()]
-        
-        summary_prompt = f"Summarize the key points and outcomes of this meeting in 3-4 sentences:\n\n{transcript}"
-        meeting_summary = await query_groq(messages=[{"role": "user", "content": summary_prompt}])
-        
-        return MeetingInsights(
-            participants=participants,
-            sentiments=sentiments,
-            expectations=expectations,
-            action_items=action_items,
-            meeting_summary=meeting_summary
-        )
-        
-    except Exception as e:
-        logger.error(f"Error generating insights: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate insights: {str(e)}")
-
-@app.get("/documents", response_model=DocumentsResponse)
-async def list_documents():
-    try:
-        doc_info = {}
-        for meta in metadata:
-            filename = meta["filename"]
-            if filename not in doc_info:
-                doc_info[filename] = {
-                    "filename": filename,
-                    "chunk_count": 0,
-                    "upload_time": meta["timestamp"]
-                }
-            doc_info[filename]["chunk_count"] += 1
-            if meta["timestamp"] < doc_info[filename]["upload_time"]:
-                doc_info[filename]["upload_time"] = meta["timestamp"]
-        
-        documents = [DocumentInfo(**info) for info in doc_info.values()]
-        
-        return DocumentsResponse(
-            documents=documents,
-            total_chunks=len(chunks)
-        )
-        
-    except Exception as e:
-        logger.error(f"Error listing documents: {e}")
-        raise HTTPException(status_code=500, detail="Failed to list documents")
-
-@app.post("/clear")
-async def clear_all_data():
-    global faiss_index, chunks, metadata
-    
-    try:
-        initialize_index()
-        
-        deleted_files = []
-        if DOC_DIR.exists():
-            for file_path in DOC_DIR.glob("*"):
-                if file_path.suffix.lower() in ALLOWED_EXTENSIONS:
-                    try:
-                        file_path.unlink()
-                        deleted_files.append(file_path.name)
-                    except Exception as e:
-                        logger.warning(f"Failed to delete local file {file_path.name}: {e}")
-
-        if FAISS_INDEX_PATH.exists():
-            FAISS_INDEX_PATH.unlink()
-        if METADATA_PATH.exists():
-            METADATA_PATH.unlink()
-        
-        logger.info("Cleared all data, including local files and vector database.")
-        return {"message": "Successfully cleared all data", "deleted_files": deleted_files}
-        
-    except Exception as e:
-        logger.error(f"Error clearing data: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to clear data: {str(e)}")
-
-@app.post("/generate_report")
-async def generate_report(report_data: dict):
-    try:
-        pdf = FPDF()
-        pdf.add_page()
-        pdf.set_font("Arial", 'B', 16)
-        pdf.cell(200, 10, text=report_data.get('title', 'Meeting Summary Report'), ln=1, align='C')
-        
-        pdf.set_font("Arial", size=12)
-        pdf.cell(200, 10, text=f"Date: {report_data.get('date', '')}", ln=1)
-        pdf.ln(10)
-
-        # Participants
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Participants", ln=1)
-        pdf.set_font("Arial", size=12)
-        for p in report_data.get("participants", []):
-            name = p.get("name", "Unknown")
-            sentiment = p.get("sentiment", "neutral")
-            expectation = p.get("expectation", "Not specified")
-            pdf.multi_cell(0, 10, text=f"• {name} ({sentiment}): {expectation}")
-        pdf.ln(5)
-
-        # Summary
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Meeting Summary", ln=1)
-        pdf.set_font("Arial", size=12)
-        pdf.multi_cell(0, 10, text=report_data.get("summary", "No summary available"))
-        pdf.ln(5)
-
-        # Action Items
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Action Items", ln=1)
-        pdf.set_font("Arial", size=12)
-        for item in report_data.get("actionItems", []):
-            pdf.multi_cell(0, 10, text=f"• {item}")
-        pdf.ln(5)
-
-        # Q&A
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Questions & Answers", ln=1)
-        pdf.set_font("Arial", size=12)
-        for item in report_data.get("qa", []):
-            if item.get("type") == "question":
-                pdf.set_font("Arial", 'B', 12)
-                pdf.multi_cell(0, 10, text=f"Q: {item.get('text', '')}")
-            else:
-                pdf.set_font("Arial", size=12)
-                pdf.multi_cell(0, 10, text=f"A: {item.get('text', '')}")
-            pdf.ln(2)
-
-        pdf_bytes = pdf.output(dest='S')  # Required by FPDF
-
-        return StreamingResponse(
-            io.BytesIO(pdf_bytes),
-            media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=meeting_report.pdf"}
-        )
-
-    except Exception as e:
-        logger.error(f"Error generating PDF: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate report: {str(e)}")
-
-@app.delete("/documents/{filename}")
-async def delete_document(filename: str):
-    global faiss_index, chunks, metadata
-
-    file_path = DOC_DIR / filename
-
-    if not any(meta['filename'] == filename for meta in metadata):
-        raise HTTPException(status_code=404, detail=f"File '{filename}' not found in metadata. It may have been deleted or never processed.")
-
-    indices_to_remove = {i for i, meta in enumerate(metadata) if meta["filename"] == filename}
-
-    if not indices_to_remove:
-        if file_path.exists():
-            file_path.unlink()
-        try:
-            delete_blob(GCS_BUCKET_NAME, filename)
+        except HTTPException as e:
+            logger.error(f"HTTP exception during upload of {file.filename}: {e.detail}")
+            raise e
         except Exception as e:
-             logger.warning(f"Could not delete {filename} from GCS (it may not exist there): {e}")
-        return {"message": f"File '{filename}' deleted successfully (no chunks were associated with it)."}
+            logger.error(f"An unexpected error occurred during upload of {file.filename}: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
-    new_chunks = [chunk for i, chunk in enumerate(chunks) if i not in indices_to_remove]
-    new_metadata = [meta for i, meta in enumerate(metadata) if i not in indices_to_remove]
-    
-    chunks[:] = new_chunks
-    metadata[:] = new_metadata
-    
-    if chunks:
-        embeddings = await get_embeddings(chunks)
-        if embeddings.ndim == 1:
-            embeddings = embeddings.reshape(1, -1)
-        faiss.normalize_L2(embeddings)
-        new_index = faiss.IndexFlatIP(384)
-        new_index.add(x=embeddings) # type: ignore
-        faiss_index = new_index
-    else:
-        initialize_index()
-
-    if file_path.exists():
-        file_path.unlink()
-    try:
-        delete_blob(GCS_BUCKET_NAME, filename)
-    except Exception as e:
-        logger.warning(f"Failed to delete {filename} from GCS: {e}")
-    
-    save_vector_db()
-    logger.info(f"Deleted document {filename} and {len(indices_to_remove)} chunks")
-    return {"message": f"File '{filename}' deleted successfully", "chunks_removed": len(indices_to_remove)}
-
-@app.post("/ask/stream")
-async def ask_question_stream(request: AskRequest):
+@app.post("/ask", response_model=AskResponse, summary="Ask a Question")
+async def ask_question(request: AskRequest):
+    """Searches for relevant context and uses an LLM to answer a question."""
     question = request.question.strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="Question cannot be empty")
-    if faiss_index is None or faiss_index.ntotal == 0:
-        raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload a file first.")
-
-    question_embedding = await get_embeddings([question])
-    if question_embedding.ndim == 1:
-        question_embedding = question_embedding.reshape(1, -1)
-    faiss.normalize_L2(question_embedding)
+    if not question: raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    if faiss_index is None or faiss_index.ntotal == 0: raise HTTPException(status_code=404, detail="No documents uploaded.")
+    
+    query_embedding = await get_embeddings([f"query: {question}"])
+    if query_embedding.size == 0: raise HTTPException(status_code=500, detail="Could not generate embedding for the question.")
+        
     k = min(TOP_K, faiss_index.ntotal)
-    scores, indices = faiss_index.search(question_embedding, k) # type: ignore
-    relevant_chunks = []
-    sources = set()
-    for i, idx in enumerate(indices[0]):
-        if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:
-            chunk = chunks[idx]
-            chunk_metadata = metadata[idx]
-            relevant_chunks.append(f"[From {chunk_metadata['filename']}]: {chunk}")
-            sources.add(chunk_metadata["filename"])
+    scores, ids = faiss_index.search(query_embedding, k)
+    
+    relevant_chunks, sources = [], set()
+    for i, chunk_id in enumerate(ids[0]):
+        if chunk_id != -1 and scores[0][i] > 0.3: # Using a score threshold
+             relevant_chunks.append(chunks[chunk_id])
+             sources.add(metadata[chunk_id]["filename"])
+
     if not relevant_chunks:
-        async def empty_stream():
-            yield "I couldn't find relevant information in the uploaded documents to answer your question."
-        return StreamingResponse(empty_stream(), media_type="text/plain")
-
-    context = "\n\n".join(relevant_chunks)
-
-    async def groq_stream():
-        system_prompt = """You are SpikedAI's Sales Assistant. Use the provided context to answer questions accurately and concisely. 
-If the context doesn't contain enough information to answer the question, say so clearly- but still answer the question in the way it makes sense. 
-Focus on being helpful and provide actionable insights when possible. Stick to the document context and do not make up information.
-Always cite which document or source your information comes from when possible.
-End with a section: '💡 You might also ask:' listing 2–4 short follow-up questions a customer might be interested in. Format clearly. Answer in detail.
-"""
+        answer = "I couldn't find relevant information in the uploaded documents to answer your question."
+    else:
+        context = "\n\n".join(relevant_chunks)
         messages = [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": "You are a helpful assistant. Answer questions based on the provided context only. Be concise and accurate. If the answer is not in the context, clearly state that."},
             {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}
         ]
-        try:
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                async with client.stream(
-                    "POST",
-                    GROQ_API_URL,
-                    headers={
-                        "Authorization": f"Bearer {GROQ_API_KEY}",
-                        "Content-Type": "application/json"
-                    },
-                    json={
-                        "model": GROQ_MODEL,
-                        "messages": messages,
-                        "temperature": 0.1,
-                        "max_tokens": 2000,
-                        "top_p": 0.9,
-                        "stream": True
-                    }
-                ) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if line.startswith("data: "):
-                            data = line[6:]
-                            if data.strip() == "[DONE]":
-                                break
-                            try:
-                                chunk = json.loads(data)
-                                if chunk["choices"]:
-                                    delta = chunk["choices"][0]["delta"]
-                                    if "content" in delta:
-                                        yield delta["content"]
-                            except (json.JSONDecodeError, KeyError):
-                                continue
-        except httpx.HTTPStatusError as e:
-             logger.error(f"Streaming failed with status {e.response.status_code}")
-             yield f"\n[Error: The request to the language model failed with status code {e.response.status_code}. Please check the server logs.]\n"
-        except Exception as e:
-            logger.error(f"Streaming error: {e}")
-            yield "\n[Error streaming response]\n"
+        answer = await query_groq(messages)
 
-    return StreamingResponse(groq_stream(), media_type="text/plain")
+    return AskResponse(answer=answer, question=question, sources=list(sources))
 
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException):
-    logger.error(f"HTTP error {exc.status_code}: {exc.detail}")
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": exc.detail, "status_code": exc.status_code}
-    )
-
-@app.exception_handler(Exception)
-async def general_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Unexpected error: {str(exc)}", exc_info=True)
-    return JSONResponse(
-        status_code=500,
-        content={"error": "Internal server error", "details": str(exc), "status_code": 500}
-    )
-
-@app.delete("/documents")
-async def delete_all_documents():
+@app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings")
+async def delete_document(filename: str):
+    """Removes a document and its associated vectors from the system."""
     global faiss_index, chunks, metadata
+    
+    if not any(meta['filename'] == filename for meta in metadata):
+        raise HTTPException(status_code=404, detail=f"Document '{filename}' not found.")
 
+    # Identify IDs of chunks to remove
+    ids_to_remove = np.array([meta['id'] for meta in metadata if meta['filename'] == filename], dtype='int64')
+    
+    if ids_to_remove.size > 0 and faiss_index is not None:
+        faiss_index.remove_ids(ids_to_remove)
+        logger.info(f"Removed {ids_to_remove.size} vectors from FAISS index for document '{filename}'.")
+
+    # Rebuild the metadata and chunk lists
+    new_chunks, new_metadata = [], []
+    for i in range(len(chunks)):
+        if metadata[i]['filename'] != filename:
+            new_chunks.append(chunks[i])
+            new_metadata.append(metadata[i])
+    chunks, metadata = new_chunks, new_metadata
+    
+    # Persist the new, smaller state to GCS
+    save_vector_db_to_gcs()
+
+    # Delete the original document from GCS
     try:
-        initialize_index()
-
-        deleted_files = []
-        if DOC_DIR.exists():
-            for file in DOC_DIR.glob("*"):
-                if file.suffix.lower() in ALLOWED_EXTENSIONS:
-                    try:
-                        file.unlink()
-                        deleted_files.append(file.name)
-                    except Exception as e:
-                        logger.warning(f"Failed to delete {file}: {e}")
-
-        if FAISS_INDEX_PATH.exists():
-            try:
-                FAISS_INDEX_PATH.unlink()
-            except Exception as e:
-                logger.warning(f"Failed to delete FAISS index file: {e}")
-        if METADATA_PATH.exists():
-            try:
-                METADATA_PATH.unlink()
-            except Exception as e:
-                logger.warning(f"Failed to delete metadata file: {e}")
-
-        logger.info("Deleted all documents and cleared vector DB files")
-        return {"message": f"All documents deleted ({len(deleted_files)} files removed) and vector DB cleared."}
-
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob_path = f"{GCS_DOCS_PREFIX}{filename}"
+        bucket.blob(blob_path).delete()
+        logger.info(f"Deleted original document from GCS: {blob_path}")
+    except NotFound:
+        logger.warning(f"Original document not found in GCS for deletion: {blob_path}")
     except Exception as e:
-        logger.error(f"Error deleting all documents: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to delete all documents: {str(e)}")
+        logger.error(f"Failed to delete document from GCS: {e}")
+        raise HTTPException(status_code=500, detail="Failed to delete document from cloud storage.")
 
+    return {"message": f"Document '{filename}' and its associated data have been successfully deleted."}
+
+# --- Main Execution Guard ---
 if __name__ == "__main__":
+    # This block is for local development only and will not run in Cloud Run.
     import uvicorn
-    uvicorn.run(
-        "app:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=True,
-        log_level="info"
-    )
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run("app:app", host="0.0.0.0", port=port, reload=True, log_level="info")
+

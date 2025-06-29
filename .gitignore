@@ -48,6 +48,7 @@ Desktop.ini
 # Build artifacts
 build/
 dist/
+deploy.sh
 *.egg-info/
 
 # Notebooks (optional)
@@ -56,3 +57,5 @@ dist/
 
 pdfs/
 data/
+
+groq-key.txt

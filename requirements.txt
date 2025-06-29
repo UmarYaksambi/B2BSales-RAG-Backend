@@ -12,8 +12,8 @@ Pillow
 faiss-cpu
 numpy
 tiktoken
-torch
 transformers
 sentence-transformers
 httpx
-fpdf   
+fpdf
+google-cloud-storage
