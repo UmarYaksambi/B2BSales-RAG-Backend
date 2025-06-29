@@ -8,9 +8,12 @@ import json
 from datetime import datetime
 import traceback
 import pickle
+from fpdf import FPDF
 import io
 import tempfile
-
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse, FileResponse
 from PIL import Image
 from pdf2image import convert_from_path
 import pytesseract
@@ -50,7 +53,6 @@ TOP_K = 4
 EMBEDDING_MODEL = "intfloat/e5-small-v2"
 GROQ_MODEL = "llama-3.3-70b-versatile" 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-# NOTE: The following path is system-specific and may need to be configured as an environment variable.
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 # Allowed file extensions
@@ -124,7 +126,6 @@ def delete_blob(bucket_name: str, blob_name: str):
         raise
 
 def initialize_embedding_model():
-    """Initialize the e5-small-v2 model for embeddings"""
     global embedding_tokenizer, embedding_model
     try:
         logger.info(f"Loading embedding model {EMBEDDING_MODEL} on {device}")
@@ -138,12 +139,10 @@ def initialize_embedding_model():
         raise RuntimeError(f"Could not initialize embedding model: {str(e)}")
 
 def average_pool(last_hidden_states, attention_mask):
-    """Average pooling for sentence embeddings"""
     last_hidden = last_hidden_states.masked_fill(~attention_mask[..., None].bool(), 0.0)
     return last_hidden.sum(dim=1) / attention_mask.sum(dim=1)[..., None]
 
 async def get_embeddings(texts: List[str]) -> np.ndarray:
-    """Generate embeddings using e5-small-v2 model"""
     if embedding_model is None or embedding_tokenizer is None:
         raise HTTPException(status_code=500, detail="Embedding model not initialized")
     
@@ -151,19 +150,16 @@ async def get_embeddings(texts: List[str]) -> np.ndarray:
         raise HTTPException(status_code=400, detail="No texts provided for embedding")
     
     try:
-        # Add instruction prefix for e5 models
         prefixed_texts = []
         for text in texts:
             if not text or not text.strip():
                 continue
-            # Use query prefix for single text (questions), passage prefix for multiple texts
             prefix = "query: " if len(texts) == 1 else "passage: "
             prefixed_texts.append(f"{prefix}{text.strip()}")
         
         if not prefixed_texts:
             raise HTTPException(status_code=400, detail="No valid texts after preprocessing")
         
-        # Tokenize with proper error handling
         batch_dict = embedding_tokenizer(
             prefixed_texts, 
             max_length=512, 
@@ -172,18 +168,13 @@ async def get_embeddings(texts: List[str]) -> np.ndarray:
             return_tensors='pt'
         )
         
-        # Move to device
         batch_dict = {k: v.to(device) for k, v in batch_dict.items()}
         
-        # Generate embeddings
         with torch.no_grad():
             outputs = embedding_model(**batch_dict)
             embeddings = average_pool(outputs.last_hidden_state, batch_dict['attention_mask'])
             
-        # Normalize embeddings
         embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
-        
-        # Convert to numpy
         embeddings_np = embeddings.cpu().numpy().astype(np.float32)
         
         logger.info(f"Generated embeddings shape: {embeddings_np.shape}")
@@ -194,7 +185,6 @@ async def get_embeddings(texts: List[str]) -> np.ndarray:
         logger.error(f"Traceback: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Failed to generate embeddings: {str(e)}")
 
-# Pydantic models
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     context: Optional[str] = None
@@ -252,15 +242,13 @@ class MeetingInsights(BaseModel):
     meeting_summary: str
 
 def count_tokens(text: str) -> int:
-    """Count tokens in text"""
     try:
         return len(tokenizer.encode(text))
     except Exception as e:
         logger.warning(f"Error counting tokens: {e}")
-        return len(text.split())  # Fallback to word count
+        return len(text.split())
 
 def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = OVERLAP_SIZE) -> List[str]:
-    """Split text into overlapping chunks"""
     if not text or not text.strip():
         return []
     
@@ -274,7 +262,6 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = OVERLAP_S
             chunk_tokens = tokens[start:end]
             chunk_text = tokenizer.decode(chunk_tokens)
             
-            # Only add non-empty chunks
             if chunk_text.strip():
                 chunks.append(chunk_text.strip())
             
@@ -285,7 +272,6 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = OVERLAP_S
         return chunks
     except Exception as e:
         logger.error(f"Error chunking text: {e}")
-        # Fallback to simple splitting
         words = text.split()
         chunks = []
         for i in range(0, len(words), chunk_size):
@@ -296,18 +282,13 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = OVERLAP_S
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan management"""
     logger.info("Starting Sales Assistant API")
     try:
-        # Initialize embedding model
         initialize_embedding_model()
-        # Initialize FAISS index
         initialize_index()
-        # Create directories
         DOC_DIR.mkdir(exist_ok=True)
         VECTOR_DB_DIR.mkdir(exist_ok=True)
 
-        # --- Only process documents if vector DB does not exist ---
         if not load_vector_db():
             logger.info("No existing vector DB found. Processing documents from GCS to build a new one.")
             try:
@@ -316,8 +297,7 @@ async def lifespan(app: FastAPI):
                 blobs = list(bucket.list_blobs())
                 for blob in blobs:
                     if Path(blob.name).suffix.lower() in ALLOWED_EXTENSIONS:
-                        logger.info(f"Processing {blob.name} from GCS (populating in-memory index)")
-                        # Download blob to a temp file (not DOC_DIR)
+                        logger.info(f"Processing {blob.name} from GCS")
                         with tempfile.NamedTemporaryFile(delete=False) as tmp:
                             blob.download_to_filename(tmp.name)
                             tmp_path = Path(tmp.name)
@@ -330,7 +310,7 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.error(f"Failed to process documents from GCS: {e}")
         else:
-            logger.info("Loaded existing vector DB from disk, skipping document processing.")
+            logger.info("Loaded existing vector DB from disk")
 
         logger.info("API startup complete")
         yield
@@ -360,6 +340,17 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
+app.mount("/static", StaticFiles(directory="static"), name="static")
+templates = Jinja2Templates(directory="templates")
+
+@app.get("/", response_class=HTMLResponse)
+async def read_root(request: Request):
+    return templates.TemplateResponse("index_new.html", {"request": request})
+
+@app.get("/logo.jpg")
+async def get_logo():
+    return FileResponse("static/logo.jpg")
+
 def extract_text_from_pdf(pdf_path: Path) -> str:
     try:
         doc = fitz.Document(str(pdf_path))
@@ -370,7 +361,6 @@ def extract_text_from_pdf(pdf_path: Path) -> str:
             if page_text.strip():
                 text += f"\n--- Page {page_num + 1} ---\n{page_text}"
             else:
-                # NOTE: The following path is system-specific and may need to be configured as an environment variable.
                 images = convert_from_path(
                     str(pdf_path),
                     first_page=page_num+1,
@@ -448,7 +438,6 @@ def extract_text_from_file(file_path: Path) -> str:
         raise
 
 async def query_groq(messages: List[dict], temperature: float = 0.2, max_tokens: int = 2000, stream: bool = False) -> str:
-    """Query Groq API for chat completion with better error handling"""
     if not GROQ_API_KEY:
         raise HTTPException(status_code=500, detail="Groq API key not configured")
 
@@ -505,48 +494,38 @@ async def query_groq(messages: List[dict], temperature: float = 0.2, max_tokens:
         raise HTTPException(status_code=500, detail="Unexpected error with language model API")
 
 def initialize_index() -> None:
-    """Initialize FAISS index"""
     global faiss_index, chunks, metadata
-    # e5-small-v2 produces 384-dimensional embeddings
     faiss_index = faiss.IndexFlatIP(384)
     chunks = []
     metadata = []
     logger.info("Initialized FAISS index")
 
 async def process_document_upload(file_path: Path, filename: str) -> int:
-    """Process uploaded document (PDF, DOCX, XLSX, XLS, PPTX, PPT) and add to vector index"""
     global faiss_index, chunks, metadata
     
     try:
-        # Extract text
         text = extract_text_from_file(file_path)
         if not text or not text.strip():
             raise HTTPException(status_code=400, detail="No text found in document")
         
-        # Create chunks
         text_chunks = chunk_text(text)
         if not text_chunks:
             raise HTTPException(status_code=400, detail="Failed to create chunks from document")
         
         logger.info(f"Created {len(text_chunks)} chunks from {filename}")
         
-        # Generate embeddings
         embeddings = await get_embeddings(text_chunks)
         
-        # Ensure embeddings are 2D
         if embeddings.ndim == 1:
             embeddings = embeddings.reshape(1, -1)
         
-        # Normalize embeddings for cosine similarity
         faiss.normalize_L2(embeddings)
         
-        # Add to index
         if faiss_index is None:
             initialize_index()
         
         faiss_index.add(embeddings) # type: ignore
         
-        # Store chunks and metadata
         for i, chunk in enumerate(text_chunks):
             chunks.append(chunk)
             metadata.append({
@@ -596,7 +575,6 @@ def load_vector_db():
 
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
-    """Health check endpoint"""
     return HealthResponse(
         status="healthy",
         timestamp=datetime.now().isoformat(),
@@ -608,21 +586,21 @@ async def health_check():
 
 @app.post("/upload", response_model=UploadResponse)
 async def upload_file(file: UploadFile = File(...)):
-    # Validate file extension
     if not file.filename or Path(file.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Only PDF, DOCX, XLSX, XLS, PPTX, and PPT files are allowed")
-    # Validate file size (200MB)
+    
     contents = await file.read()
     if len(contents) > 200 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (max 200MB)")
+    
     file_path = DOC_DIR / file.filename
     if file_path.exists():
         raise HTTPException(status_code=409, detail="File already exists")
+    
     try:
         with open(file_path, "wb") as f:
             f.write(contents)
         
-        # Also upload to GCS
         try:
             upload_blob(GCS_BUCKET_NAME, str(file_path), file.filename)
         except Exception as e:
@@ -647,37 +625,31 @@ async def upload_file(file: UploadFile = File(...)):
 
 @app.post("/ask", response_model=AskResponse)
 async def ask_question(request: AskRequest):
-    """Ask a question about uploaded documents"""
     question = request.question.strip()
     context = request.context or ""
     
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty")
     
-    # Check if we have documents
     if faiss_index is None or faiss_index.ntotal == 0:
         raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload some files first.")
     
     try:
-        # Generate question embedding
         question_embedding = await get_embeddings([question])
         
         if question_embedding.ndim == 1:
             question_embedding = question_embedding.reshape(1, -1)
         
-        # Normalize for cosine similarity
         faiss.normalize_L2(question_embedding)
         
-        # Search for similar chunks
         k = min(TOP_K, faiss_index.ntotal)
         scores, indices = faiss_index.search(question_embedding, k) # type: ignore
         
-        # Collect relevant chunks
         relevant_chunks = []
         sources = set()
         
         for i, idx in enumerate(indices[0]):
-            if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:  # Similarity threshold
+            if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:
                 chunk = chunks[idx]
                 chunk_metadata = metadata[idx]
                 relevant_chunks.append(f"[From {chunk_metadata['filename']}]: {chunk}")
@@ -691,11 +663,9 @@ async def ask_question(request: AskRequest):
                 sources=[]
             )
         
-        # Combine context
         document_context = "\n\n".join(relevant_chunks)
         full_context = f"Meeting Context:\n{context}\n\nDocument Context:\n{document_context}"
         
-        # Get answer from Groq
         messages = [{
             "role": "system",
             "content": "You are a helpful assistant. Answer questions based on the provided context. Be concise and accurate."
@@ -718,82 +688,8 @@ async def ask_question(request: AskRequest):
         logger.error(f"Traceback: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Failed to process question: {str(e)}")
 
-@app.post("/generate_report")
-async def generate_report(report_data: dict):
-    """Generate a PDF meeting report"""
-    try:
-        # Create PDF
-        from fpdf import FPDF
-        
-        pdf = FPDF()
-        pdf.add_page()
-        pdf.set_font("Arial", size=12)
-        
-        # Add title
-        pdf.set_font("Arial", 'B', 16)
-        pdf.cell(200, 10, text=report_data.get('title', 'Meeting Summary Report'), ln=1, align='C')
-        pdf.set_font("Arial", size=12)
-        pdf.cell(200, 10, text=f"Date: {report_data.get('date', '')}", ln=1)
-        pdf.ln(10)
-        
-        # Add participants
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Participants", ln=1)
-        pdf.set_font("Arial", size=12)
-        
-        for participant in report_data.get('participants', []):
-            pdf.multi_cell(0, 10, text=f"• {participant.get('name', '')} ({participant.get('sentiment', 'neutral')}): {participant.get('expectation', '')}")
-        
-        pdf.ln(5)
-        
-        # Add summary
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Meeting Summary", ln=1)
-        pdf.set_font("Arial", size=12)
-        pdf.multi_cell(0, 10, text=report_data.get('summary', 'No summary available'))
-        pdf.ln(5)
-        
-        # Add action items
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Action Items", ln=1)
-        pdf.set_font("Arial", size=12)
-        
-        for item in report_data.get('actionItems', []):
-            pdf.multi_cell(0, 10, text=f"• {item}")
-        
-        pdf.ln(5)
-        
-        # Add Q&A
-        pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, text="Questions & Answers", ln=1)
-        pdf.set_font("Arial", size=12)
-        
-        qa_items = report_data.get('qa', [])
-        for i, item in enumerate(qa_items):
-            if item['type'] == 'question':
-                pdf.set_font("Arial", 'B', 12)
-                pdf.multi_cell(0, 10, text=f"Q: {item['text']}")
-            else:
-                pdf.set_font("Arial", size=12)
-                pdf.multi_cell(0, 10, text=f"A: {item['text']}")
-                pdf.ln(5)
-        
-        # Generate PDF bytes
-        pdf_bytes = pdf.output(dest='S')
-        
-        return StreamingResponse(
-            io.BytesIO(pdf_bytes),
-            media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=meeting_report.pdf"}
-        )
-        
-    except Exception as e:
-        logger.error(f"Error generating report: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate report: {str(e)}")
-
 @app.post("/generate_questions", response_model=QuestionsResponse)
 async def generate_questions(request: GenerateQuestionsRequest):
-    """Generate questions based on meeting context and document embeddings"""
     context = request.context.strip()
     num_questions = request.num_questions
     
@@ -804,30 +700,24 @@ async def generate_questions(request: GenerateQuestionsRequest):
         raise HTTPException(status_code=404, detail="No documents uploaded yet")
     
     try:
-        # Generate embedding for context
         context_embedding = await get_embeddings([context])
         
         if context_embedding.ndim == 1:
             context_embedding = context_embedding.reshape(1, -1)
         
-        # Normalize for cosine similarity
         faiss.normalize_L2(context_embedding)
         
-        # Search for similar chunks
-        k = min(TOP_K * 2, faiss_index.ntotal)  # Get more chunks for question generation
+        k = min(TOP_K * 2, faiss_index.ntotal)
         scores, indices = faiss_index.search(context_embedding, k) # type: ignore
         
-        # Collect relevant chunks
         relevant_chunks = []
         for i, idx in enumerate(indices[0]):
             if idx >= 0 and idx < len(chunks) and scores[0][i] > 0.2:
                 relevant_chunks.append(chunks[idx])
         
-        # Combine context
-        document_context = "\n\n".join(relevant_chunks[:10])  # Limit to top chunks
+        document_context = "\n\n".join(relevant_chunks[:10])
         full_context = f"Meeting Context:\n{context}\n\nDocument Context:\n{document_context}"
         
-        # Generate questions using Groq
         messages = [{
             "role": "system",
             "content": "Generate insightful questions based on the provided context."
@@ -838,30 +728,24 @@ async def generate_questions(request: GenerateQuestionsRequest):
         
         questions_text = await query_groq(messages=messages, max_tokens=500)
         
-        # Parse questions
         questions = [q.strip() for q in questions_text.split('\n') if q.strip()]
-        questions = questions[:num_questions]  # Ensure we don't exceed requested number
-        
-        # Find golden question from Question_Bank.pdf if exists
+        questions = questions[:num_questions]
+
         golden_question = None
         question_bank_path = DOC_DIR / "Question_Bank.pdf"
         if question_bank_path.exists():
             try:
-                # Get embeddings for all questions in Question_Bank
                 question_bank_text = extract_text_from_pdf(question_bank_path)
                 question_bank_questions = [q.strip() for q in question_bank_text.split('\n') if q.strip() and len(q) > 10]
                 
                 if question_bank_questions:
                     try:
-                        # Get embeddings for all questions
                         all_q_for_embedding = question_bank_questions + questions
                         question_embeddings = await get_embeddings(all_q_for_embedding)
                         
-                        # The first N embeddings are from the question bank, the rest are our generated questions
                         question_bank_embeddings = question_embeddings[:len(question_bank_questions)]
                         generated_question_embeddings = question_embeddings[len(question_bank_questions):]
                         
-                        # Find most similar question from bank to any of our generated questions
                         max_similarity = -1
                         best_question = None
                         
@@ -872,15 +756,13 @@ async def generate_questions(request: GenerateQuestionsRequest):
                                     max_similarity = similarity
                                     best_question = question_bank_questions[i]
                         
-                        if best_question and max_similarity > 0.5:  # Only use if reasonably similar
+                        if best_question and max_similarity > 0.5:
                             golden_question = best_question
                     except Exception as e:
                         logger.error(f"Error processing question bank embeddings: {e}")
-                        # Continue without golden question if there's an error
                         golden_question = None
             except Exception as e:
                 logger.error(f"Error reading or processing question bank file: {e}")
-                # Continue without golden question if there's an error
                 golden_question = None
 
         return QuestionsResponse(
@@ -894,7 +776,6 @@ async def generate_questions(request: GenerateQuestionsRequest):
 
 @app.post("/generate_followups", response_model=FollowUpResponse)
 async def generate_followups(request: FollowUpRequest):
-    """Generate follow-up questions based on a question and answer"""
     question = request.question.strip()
     answer = request.answer.strip()
     num_followups = request.num_followups
@@ -913,9 +794,8 @@ async def generate_followups(request: FollowUpRequest):
         
         followups_text = await query_groq(messages=messages, max_tokens=500)
         
-        # Parse follow-ups
         followups = [f.strip() for f in followups_text.split('\n') if f.strip()]
-        followups = followups[:num_followups]  # Ensure we don't exceed requested number
+        followups = followups[:num_followups]
         
         return FollowUpResponse(followups=followups)
         
@@ -925,18 +805,15 @@ async def generate_followups(request: FollowUpRequest):
 
 @app.post("/generate_insights", response_model=MeetingInsights)
 async def generate_insights(transcript_request: dict):
-    """Generate meeting insights including participants, sentiments, and action items"""
     transcript = transcript_request.get("transcript", "").strip()
     if not transcript:
         raise HTTPException(status_code=400, detail="Transcript cannot be empty")
     
     try:
-        # Generate participants list
         participants_prompt = f"Extract all participant names from this meeting transcript. Return as a comma-separated list:\n\n{transcript}"
         participants_response = await query_groq(messages=[{"role": "user", "content": participants_prompt}])
         participants = [p.strip() for p in participants_response.split(',') if p.strip()]
         
-        # Generate sentiments
         sentiments_prompt = f"Analyze the sentiment of each participant in this meeting. Return as JSON with participant names as keys and sentiment (positive/neutral/negative) as values:\n\n{transcript}"
         sentiments_response = await query_groq(messages=[{"role": "user", "content": sentiments_prompt}])
         try:
@@ -944,7 +821,6 @@ async def generate_insights(transcript_request: dict):
         except json.JSONDecodeError:
             sentiments = {p: "neutral" for p in participants}
         
-        # Generate expectations
         expectations_prompt = f"Analyze what each participant wants or expects from this meeting based on their statements. Return as JSON with participant names as keys and their expectations as values:\n\n{transcript}"
         expectations_response = await query_groq(messages=[{"role": "user", "content": expectations_prompt}])
         try:
@@ -952,12 +828,10 @@ async def generate_insights(transcript_request: dict):
         except json.JSONDecodeError:
             expectations = {p: "Not specified" for p in participants}
         
-        # Generate action items
         action_prompt = f"Extract clear action items from this meeting transcript. Return as a numbered list:\n\n{transcript}"
         action_response = await query_groq(messages=[{"role": "user", "content": action_prompt}])
         action_items = [a.strip() for a in action_response.split('\n') if a.strip()]
         
-        # Generate meeting summary
         summary_prompt = f"Summarize the key points and outcomes of this meeting in 3-4 sentences:\n\n{transcript}"
         meeting_summary = await query_groq(messages=[{"role": "user", "content": summary_prompt}])
         
@@ -975,9 +849,7 @@ async def generate_insights(transcript_request: dict):
 
 @app.get("/documents", response_model=DocumentsResponse)
 async def list_documents():
-    """List all uploaded documents"""
     try:
-        # Group metadata by filename
         doc_info = {}
         for meta in metadata:
             filename = meta["filename"]
@@ -988,7 +860,6 @@ async def list_documents():
                     "upload_time": meta["timestamp"]
                 }
             doc_info[filename]["chunk_count"] += 1
-            # Keep the earliest upload time
             if meta["timestamp"] < doc_info[filename]["upload_time"]:
                 doc_info[filename]["upload_time"] = meta["timestamp"]
         
@@ -1005,14 +876,11 @@ async def list_documents():
 
 @app.post("/clear")
 async def clear_all_data():
-    """Clear all uploaded documents and data"""
     global faiss_index, chunks, metadata
     
     try:
-        # Clear in-memory data
-        initialize_index() # Resets index, chunks, metadata
+        initialize_index()
         
-        # Clear document files from local disk
         deleted_files = []
         if DOC_DIR.exists():
             for file_path in DOC_DIR.glob("*"):
@@ -1023,7 +891,6 @@ async def clear_all_data():
                     except Exception as e:
                         logger.warning(f"Failed to delete local file {file_path.name}: {e}")
 
-        # Clear vector DB files
         if FAISS_INDEX_PATH.exists():
             FAISS_INDEX_PATH.unlink()
         if METADATA_PATH.exists():
@@ -1036,9 +903,74 @@ async def clear_all_data():
         logger.error(f"Error clearing data: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to clear data: {str(e)}")
 
+
+
+
+@app.post("/generate_report")
+async def generate_report(report_data: dict):
+    try:
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_font("Arial", 'B', 16)
+        pdf.cell(200, 10, txt=report_data.get('title', 'Meeting Summary Report'), ln=1, align='C')
+        
+        pdf.set_font("Arial", size=12)
+        pdf.cell(200, 10, txt=f"Date: {report_data.get('date', '')}", ln=1)
+        pdf.ln(10)
+
+        # Participants
+        pdf.set_font("Arial", 'B', 14)
+        pdf.cell(200, 10, txt="Participants", ln=1)
+        pdf.set_font("Arial", size=12)
+        for p in report_data.get("participants", []):
+            name = p.get("name", "Unknown")
+            sentiment = p.get("sentiment", "neutral")
+            expectation = p.get("expectation", "Not specified")
+            pdf.multi_cell(0, 10, txt=f"• {name} ({sentiment}): {expectation}")
+        pdf.ln(5)
+
+        # Summary
+        pdf.set_font("Arial", 'B', 14)
+        pdf.cell(200, 10, txt="Meeting Summary", ln=1)
+        pdf.set_font("Arial", size=12)
+        pdf.multi_cell(0, 10, txt=report_data.get("summary", "No summary available"))
+        pdf.ln(5)
+
+        # Action Items
+        pdf.set_font("Arial", 'B', 14)
+        pdf.cell(200, 10, txt="Action Items", ln=1)
+        pdf.set_font("Arial", size=12)
+        for item in report_data.get("actionItems", []):
+            pdf.multi_cell(0, 10, txt=f"• {item}")
+        pdf.ln(5)
+
+        # Q&A
+        pdf.set_font("Arial", 'B', 14)
+        pdf.cell(200, 10, txt="Questions & Answers", ln=1)
+        pdf.set_font("Arial", size=12)
+        for item in report_data.get("qa", []):
+            if item.get("type") == "question":
+                pdf.set_font("Arial", 'B', 12)
+                pdf.multi_cell(0, 10, txt=f"Q: {item.get('text', '')}")
+            else:
+                pdf.set_font("Arial", size=12)
+                pdf.multi_cell(0, 10, txt=f"A: {item.get('text', '')}")
+            pdf.ln(2)
+
+        pdf_bytes = pdf.output(dest='S').encode('latin1')  # Required by FPDF
+
+        return StreamingResponse(
+            io.BytesIO(pdf_bytes),
+            media_type="application/pdf",
+            headers={"Content-Disposition": "attachment; filename=meeting_report.pdf"}
+        )
+
+    except Exception as e:
+        logger.error(f"Error generating PDF: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate report: {str(e)}")
+
 @app.delete("/documents/{filename}")
 async def delete_document(filename: str):
-    """Delete a specific document (local and GCS)"""
     global faiss_index, chunks, metadata
 
     file_path = DOC_DIR / filename
@@ -1046,11 +978,9 @@ async def delete_document(filename: str):
     if not any(meta['filename'] == filename for meta in metadata):
         raise HTTPException(status_code=404, detail=f"File '{filename}' not found in metadata. It may have been deleted or never processed.")
 
-    # Remove chunks and metadata related to this file
     indices_to_remove = {i for i, meta in enumerate(metadata) if meta["filename"] == filename}
 
     if not indices_to_remove:
-        # If file exists locally but has no chunks, just delete it
         if file_path.exists():
             file_path.unlink()
         try:
@@ -1059,14 +989,12 @@ async def delete_document(filename: str):
              logger.warning(f"Could not delete {filename} from GCS (it may not exist there): {e}")
         return {"message": f"File '{filename}' deleted successfully (no chunks were associated with it)."}
 
-    # Rebuild index and lists without the specified file's data
     new_chunks = [chunk for i, chunk in enumerate(chunks) if i not in indices_to_remove]
     new_metadata = [meta for i, meta in enumerate(metadata) if i not in indices_to_remove]
     
     chunks[:] = new_chunks
     metadata[:] = new_metadata
     
-    # Rebuild FAISS index
     if chunks:
         embeddings = await get_embeddings(chunks)
         if embeddings.ndim == 1:
@@ -1076,10 +1004,8 @@ async def delete_document(filename: str):
         new_index.add(x=embeddings) # type: ignore
         faiss_index = new_index
     else:
-        # If no chunks left, re-initialize everything
         initialize_index()
 
-    # Remove local file and GCS blob
     if file_path.exists():
         file_path.unlink()
     try:
@@ -1091,17 +1017,14 @@ async def delete_document(filename: str):
     logger.info(f"Deleted document {filename} and {len(indices_to_remove)} chunks")
     return {"message": f"File '{filename}' deleted successfully", "chunks_removed": len(indices_to_remove)}
 
-
 @app.post("/ask/stream")
 async def ask_question_stream(request: AskRequest):
-    """Ask a question and stream the answer from Groq"""
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty")
     if faiss_index is None or faiss_index.ntotal == 0:
         raise HTTPException(status_code=404, detail="No documents uploaded yet. Please upload a file first.")
 
-    # Generate question embedding and find relevant chunks
     question_embedding = await get_embeddings([question])
     if question_embedding.ndim == 1:
         question_embedding = question_embedding.reshape(1, -1)
@@ -1175,7 +1098,6 @@ End with a section: '💡 You might also ask:' listing 2–4 short follow-up que
 
     return StreamingResponse(groq_stream(), media_type="text/plain")
 
-# Error handlers
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
     logger.error(f"HTTP error {exc.status_code}: {exc.detail}")
@@ -1194,16 +1116,11 @@ async def general_exception_handler(request: Request, exc: Exception):
 
 @app.delete("/documents")
 async def delete_all_documents():
-    """
-    Delete all uploaded documents and clear all related metadata and vector DB files.
-    """
     global faiss_index, chunks, metadata
 
     try:
-        # Clear in-memory data
         initialize_index()
 
-        # Remove all document files
         deleted_files = []
         if DOC_DIR.exists():
             for file in DOC_DIR.glob("*"):
@@ -1214,7 +1131,6 @@ async def delete_all_documents():
                     except Exception as e:
                         logger.warning(f"Failed to delete {file}: {e}")
 
-        # Remove vector DB files
         if FAISS_INDEX_PATH.exists():
             try:
                 FAISS_INDEX_PATH.unlink()
