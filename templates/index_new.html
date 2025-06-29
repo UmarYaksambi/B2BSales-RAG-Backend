@@ -11,36 +11,19 @@
         :root {
             --primary: #6366f1;
             --primary-light: #8b5cf6;
-            --primary-dark: #4f46e5;
             --secondary: #10b981;
-            --secondary-light: #34d399;
             --danger: #ef4444;
-            --danger-light: #f87171;
-            --warning: #f59e0b;
-            --warning-light: #fbbf24;
-            --info: #3b82f6;
-            --gray-50: #f8fafc;
-            --gray-100: #f1f5f9;
-            --gray-200: #e2e8f0;
-            --gray-300: #cbd5e1;
-            --gray-400: #94a3b8;
-            --gray-500: #64748b;
-            --gray-600: #475569;
-            --gray-700: #334155;
-            --gray-800: #1e293b;
-            --gray-900: #0f172a;
+            --gray: #64748b;
+            --gray-light: #f1f5f9;
+            --gray-dark: #334155;
             --white: #ffffff;
-            --black: #000000;
-            --bg-gradient: linear-gradient(135deg, var(--gray-50) 0%, var(--gray-100) 100%);
-            --card-bg: rgba(255, 255, 255, 0.98);
-            --card-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
-            --card-border: 1px solid rgba(226, 232, 240, 0.8);
-            --text-primary: var(--gray-800);
-            --text-secondary: var(--gray-600);
-            --sidebar-width: 280px;
-            --header-height: 80px;
-            --section-radius: 16px;
-            --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            --black: #0f172a;
+            --bg: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+            --card-bg: rgba(255, 255, 255, 0.95);
+            --text: #1e293b;
+            --text-light: #64748b;
+            --border: rgba(226, 232, 240, 0.8);
+            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
         }
 
         * {
@@ -51,30 +34,183 @@
 
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: var(--bg-gradient);
-            color: var(--text-primary);
+            background: var(--bg);
+            color: var(--text);
             line-height: 1.6;
             min-height: 100vh;
+            position: relative;
+            overflow-x: hidden;
+        }
+
+        .container {
+            max-width: 100vw;
+            height: 100vh;
             display: grid;
-            grid-template-columns: var(--sidebar-width) 1fr;
-            grid-template-rows: var(--header-height) 1fr;
-            grid-template-areas: 
-                "sidebar header"
-                "sidebar main";
+            grid-template-columns: 1fr 1fr 1fr 1fr;
+            grid-template-rows: auto 1fr;
+            gap: 20px;
+            padding: 20px;
+            transition: all 0.3s ease;
+        }
+
+        /* Sidebar Styles */
+        .sidebar {
+            position: fixed;
+            top: 0;
+            right: -400px;
+            width: 400px;
+            height: 100vh;
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            box-shadow: var(--shadow-lg);
+            border-left: 1px solid var(--border);
+            z-index: 1000;
+            transition: right 0.3s ease;
+            overflow-y: auto;
+            padding: 20px;
+        }
+
+        .sidebar.active {
+            right: 0;
+        }
+
+        .sidebar-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding-bottom: 20px;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 20px;
+        }
+
+        .sidebar-title {
+            font-size: 18px;
+            font-weight: 600;
+            color: var(--primary);
+        }
+
+        .close-sidebar {
+            background: none;
+            border: none;
+            font-size: 20px;
+            cursor: pointer;
+            color: var(--gray);
+        }
+
+        .sidebar-section {
+            margin-bottom: 20px;
+        }
+
+        .sidebar-section-title {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 10px;
+            color: var(--primary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .participant-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .participant-name {
+            font-weight: 500;
+        }
+
+        .sentiment-indicator {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+
+        .sentiment-positive {
+            background-color: var(--secondary);
+        }
+
+        .sentiment-neutral {
+            background-color: var(--gray);
+        }
+
+        .sentiment-negative {
+            background-color: var(--danger);
+        }
+
+        .action-item {
+            padding: 8px 12px;
+            background: var(--gray-light);
+            border-radius: 8px;
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .action-item::before {
+            content: "•";
+            color: var(--primary);
+            font-weight: bold;
+        }
+
+        .report-btn {
+            width: 100%;
+            padding: 12px;
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-weight: 600;
+            cursor: pointer;
+            margin-top: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
         }
 
         /* Header Styles */
         .header {
-            grid-area: header;
+            grid-column: 1 / -1;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 0 32px;
+            padding: 20px 32px;
             background: var(--card-bg);
-            backdrop-filter: blur(10px);
-            box-shadow: var(--card-shadow);
-            border-bottom: var(--card-border);
-            z-index: 10;
+            backdrop-filter: blur(20px);
+            border-radius: 16px;
+            box-shadow: var(--shadow-lg);
+            border: 1px solid var(--border);
+            gap: 20px;
+        }
+
+        .meeting-input {
+            display: flex;
+            gap: 12px;
+            align-items: center;
+            flex: 1;
+            max-width: 500px;
+        }
+
+        .meeting-link-input {
+            flex: 1;
+            padding: 12px 16px;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+            background: var(--white);
+            font-family: inherit;
+            font-size: 14px;
+            outline: none;
+        }
+
+        .meeting-link-input:focus {
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
         }
 
         .logo {
@@ -90,35 +226,9 @@
             font-size: 24px;
         }
 
-        .meeting-input {
-            display: flex;
-            gap: 12px;
-            align-items: center;
-            flex: 1;
-            max-width: 500px;
-            margin: 0 20px;
-        }
-
-        .meeting-link-input {
-            flex: 1;
-            padding: 12px 16px;
-            border-radius: 10px;
-            border: 1px solid var(--gray-200);
-            background: var(--white);
-            font-family: inherit;
-            font-size: 14px;
-            outline: none;
-            transition: var(--transition);
-        }
-
-        .meeting-link-input:focus {
-            border-color: var(--primary);
-            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
-        }
-
         .controls {
             display: flex;
-            gap: 12px;
+            gap: 16px;
             align-items: center;
         }
 
@@ -130,7 +240,7 @@
             padding: 8px 16px;
             border-radius: 12px;
             font-weight: 500;
-            border: 1px solid var(--gray-200);
+            border: 1px solid var(--border);
         }
 
         .status.inactive {
@@ -145,226 +255,62 @@
             border-color: rgba(16, 185, 129, 0.3);
         }
 
-        .status.connecting {
-            background: rgba(59, 130, 246, 0.1);
-            color: var(--info);
-            border-color: rgba(59, 130, 246, 0.3);
-        }
-
         .btn {
-            padding: 10px 16px;
-            border-radius: 10px;
+            padding: 12px 20px;
+            border-radius: 12px;
             border: none;
             font-size: 14px;
             font-weight: 600;
             cursor: pointer;
-            transition: var(--transition);
+            transition: all 0.3s ease;
             display: inline-flex;
             align-items: center;
             gap: 8px;
-            white-space: nowrap;
         }
 
         .btn-primary {
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
             color: white;
-            box-shadow: var(--card-shadow);
+            box-shadow: var(--shadow-lg);
         }
 
         .btn-primary:hover {
             transform: translateY(-2px);
-            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.2);
-            background: linear-gradient(135deg, var(--primary-dark), var(--primary));
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
         }
 
         .btn-danger {
             background: linear-gradient(135deg, var(--danger), #dc2626);
             color: white;
-            box-shadow: var(--card-shadow);
+            box-shadow: var(--shadow-lg);
         }
 
         .btn-danger:hover {
             transform: translateY(-2px);
-            background: linear-gradient(135deg, var(--danger-light), var(--danger));
-        }
-
-        .btn-warning {
-            background: linear-gradient(135deg, var(--warning), var(--warning-light));
-            color: white;
-            box-shadow: var(--card-shadow);
-        }
-
-        .btn-warning:hover {
-            transform: translateY(-2px);
-            background: linear-gradient(135deg, var(--warning-light), var(--warning));
         }
 
         .btn:disabled {
-            opacity: 0.6;
+            opacity: 0.5;
             cursor: not-allowed;
             transform: none !important;
-            box-shadow: none !important;
-        }
-
-        /* Sidebar Styles */
-        .sidebar {
-            grid-area: sidebar;
-            background: var(--card-bg);
-            border-right: var(--card-border);
-            padding: 20px;
-            overflow-y: auto;
-            display: flex;
-            flex-direction: column;
-            gap: 24px;
-        }
-
-        .sidebar-section {
-            background: var(--gray-50);
-            border-radius: var(--section-radius);
-            padding: 16px;
-            box-shadow: var(--card-shadow);
-        }
-
-        .sidebar-title {
-            font-size: 16px;
-            font-weight: 600;
-            margin-bottom: 16px;
-            color: var(--primary);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .participants-list {
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-        }
-
-        .participant-item {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 8px;
-            border-radius: 8px;
-            transition: var(--transition);
-        }
-
-        .participant-item:hover {
-            background: var(--gray-100);
-        }
-
-        .participant-avatar {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%;
-            background: var(--primary);
-            color: white;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 600;
-        }
-
-        .participant-details {
-            flex: 1;
-        }
-
-        .participant-name {
-            font-weight: 600;
-            font-size: 14px;
-        }
-
-        .participant-sentiment {
-            font-size: 12px;
-            color: var(--gray-500);
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-
-        .sentiment-positive {
-            color: var(--secondary);
-        }
-
-        .sentiment-negative {
-            color: var(--danger);
-        }
-
-        .sentiment-neutral {
-            color: var(--gray-500);
-        }
-
-        .action-items {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .action-item {
-            padding: 10px 12px;
-            background: var(--gray-100);
-            border-radius: 8px;
-            font-size: 14px;
-            position: relative;
-            padding-left: 24px;
-        }
-
-        .action-item::before {
-            content: '';
-            position: absolute;
-            left: 12px;
-            top: 16px;
-            width: 6px;
-            height: 6px;
-            border-radius: 50%;
-            background: var(--primary);
-        }
-
-        .meeting-summary {
-            font-size: 14px;
-            line-height: 1.6;
-            color: var(--gray-700);
-        }
-
-        .download-report {
-            width: 100%;
-            margin-top: 16px;
-        }
-
-        /* Main Content Styles */
-        .main-content {
-            grid-area: main;
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            grid-template-rows: auto 1fr 1fr;
-            grid-template-areas: 
-                "transcript context"
-                "transcript manual-qa"
-                "auto-qa manual-qa";
-            gap: 16px;
-            padding: 20px;
-            overflow: hidden;
         }
 
         .section {
             background: var(--card-bg);
-            border-radius: var(--section-radius);
-            box-shadow: var(--card-shadow);
-            border: var(--card-border);
+            backdrop-filter: blur(20px);
+            border-radius: 16px;
+            box-shadow: var(--shadow-lg);
+            border: 1px solid var(--border);
             display: flex;
             flex-direction: column;
             overflow: hidden;
         }
 
         .section-header {
-            padding: 16px 20px;
-            border-bottom: var(--card-border);
+            padding: 20px 24px;
+            border-bottom: 1px solid var(--border);
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
             color: white;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
         }
 
         .section-title {
@@ -377,7 +323,7 @@
 
         .section-content {
             flex: 1;
-            padding: 16px;
+            padding: 20px;
             overflow-y: auto;
             scrollbar-width: thin;
             scrollbar-color: var(--primary) transparent;
@@ -396,16 +342,11 @@
             border-radius: 10px;
         }
 
-        /* Transcript Section */
-        .transcript-section {
-            grid-area: transcript;
-        }
-
+        /* Transcript Styles */
         .transcript-container {
             display: flex;
             flex-direction: column;
             gap: 12px;
-            height: 100%;
         }
 
         .message {
@@ -414,15 +355,13 @@
             gap: 8px;
             padding: 16px;
             border-radius: 12px;
-            background: var(--white);
-            border: 1px solid var(--gray-200);
-            transition: var(--transition);
-            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+            background: linear-gradient(135deg, var(--white), var(--gray-light));
+            border: 1px solid var(--border);
+            transition: all 0.3s ease;
         }
 
         .message:hover {
             transform: translateX(4px);
-            border-color: var(--primary-light);
         }
 
         .message-header {
@@ -442,153 +381,70 @@
             font-weight: bold;
             font-size: 14px;
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
-            flex-shrink: 0;
         }
 
         .speaker-name {
             font-weight: 600;
             color: var(--primary);
-            font-size: 14px;
+            font-size: 15px;
         }
 
         .message-time {
             font-size: 12px;
-            color: var(--gray-500);
+            color: var(--gray);
             margin-left: auto;
         }
 
         .message-text {
             font-size: 14px;
             line-height: 1.5;
-            color: var(--gray-700);
         }
 
-        /* Context Section */
-        .context-section {
-            grid-area: context;
-        }
-
+        /* Context Styles */
         .context-window {
             padding: 16px;
             background: rgba(99, 102, 241, 0.05);
             border-radius: 12px;
             border: 1px solid rgba(99, 102, 241, 0.2);
-            margin-bottom: 16px;
+            margin-bottom: 20px;
             font-size: 14px;
-            line-height: 1.6;
         }
 
         .context-title {
             font-weight: 600;
             margin-bottom: 8px;
             color: var(--primary);
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-
-        .pdf-upload {
-            margin-bottom: 16px;
-            padding: 20px;
-            border: 2px dashed var(--gray-300);
-            border-radius: 12px;
-            text-align: center;
-            cursor: pointer;
-            transition: var(--transition);
-            background: var(--gray-50);
-        }
-
-        .pdf-upload:hover {
-            border-color: var(--primary);
-            background: rgba(99, 102, 241, 0.05);
-        }
-
-        .pdf-upload i {
-            font-size: 24px;
-            color: var(--primary);
-            margin-bottom: 8px;
-        }
-
-        .pdf-upload input {
-            display: none;
-        }
-
-        .pdf-status {
-            font-size: 12px;
-            color: var(--gray-500);
-            margin-top: 8px;
-            padding: 8px;
-            border-radius: 8px;
-            background: var(--gray-100);
-        }
-
-        .pdf-status.processing {
-            background: rgba(59, 130, 246, 0.1);
-            color: var(--info);
-        }
-
-        .pdf-status.success {
-            background: rgba(16, 185, 129, 0.1);
-            color: var(--secondary);
-        }
-
-        .pdf-status.error {
-            background: rgba(239, 68, 68, 0.1);
-            color: var(--danger);
         }
 
         .suggested-questions {
-            margin-top: 16px;
+            margin-top: 20px;
         }
 
         .questions-title {
             font-weight: 600;
-            margin-bottom: 12px;
-            color: var(--gray-700);
+            margin-bottom: 16px;
+            color: var(--text);
             font-size: 15px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
         }
 
         .question-item {
             padding: 12px 16px;
             margin-bottom: 8px;
             border-radius: 10px;
-            background: var(--white);
-            border: 1px solid var(--gray-200);
+            background: linear-gradient(135deg, var(--white), var(--gray-light));
+            border: 1px solid var(--border);
             cursor: pointer;
-            transition: var(--transition);
+            transition: all 0.3s ease;
             font-size: 14px;
-            line-height: 1.4;
         }
 
         .question-item:hover {
             background: linear-gradient(135deg, var(--primary-light), var(--primary));
             color: white;
             transform: translateY(-2px);
-            border-color: var(--primary);
         }
 
-        .golden-question {
-            background: linear-gradient(135deg, var(--warning-light), var(--warning));
-            color: white;
-            border-color: var(--warning);
-        }
-
-        .golden-question:hover {
-            background: linear-gradient(135deg, var(--warning), var(--warning-light));
-        }
-
-        /* Q&A Sections */
-        .manual-qa-section {
-            grid-area: manual-qa;
-        }
-
-        .auto-qa-section {
-            grid-area: auto-qa;
-        }
-
+        /* Q&A Chat Styles */
         .chat-container {
             display: flex;
             flex-direction: column;
@@ -598,25 +454,16 @@
         .chat-messages {
             flex: 1;
             overflow-y: auto;
-            padding: 16px;
+            padding-bottom: 16px;
             display: flex;
-            flex-direction: column;
-            gap: 12px;
+            flex-direction: column-reverse;
         }
 
         .chat-message {
-            max-width: 85%;
+            margin-bottom: 16px;
             padding: 12px 16px;
             border-radius: 12px;
-            font-size: 14px;
-            line-height: 1.5;
-            position: relative;
-            animation: fadeIn 0.3s ease;
-        }
-
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
+            max-width: 90%;
         }
 
         .chat-question {
@@ -627,8 +474,8 @@
         }
 
         .chat-answer {
-            background: var(--gray-100);
-            color: var(--gray-800);
+            background: var(--gray-light);
+            color: var(--text);
             align-self: flex-start;
             border-bottom-left-radius: 4px;
             white-space: pre-line;
@@ -637,21 +484,19 @@
         .chat-input-container {
             display: flex;
             gap: 12px;
-            padding: 16px;
-            border-top: var(--card-border);
-            background: var(--gray-50);
+            padding-top: 16px;
+            border-top: 1px solid var(--border);
         }
 
         .chat-input {
             flex: 1;
             padding: 12px 16px;
-            border-radius: 10px;
-            border: 1px solid var(--gray-200);
+            border-radius: 12px;
+            border: 1px solid var(--border);
             background: var(--white);
             font-family: inherit;
             font-size: 14px;
             outline: none;
-            transition: var(--transition);
         }
 
         .chat-input:focus {
@@ -663,20 +508,15 @@
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
             color: white;
             border: none;
-            width: 44px;
-            height: 44px;
-            border-radius: 10px;
+            padding: 12px 16px;
+            border-radius: 12px;
             cursor: pointer;
             font-size: 16px;
-            transition: var(--transition);
-            display: flex;
-            align-items: center;
-            justify-content: center;
+            transition: all 0.3s ease;
         }
 
         .chat-send:hover {
             transform: translateY(-2px);
-            background: linear-gradient(135deg, var(--primary-dark), var(--primary));
         }
 
         .loading {
@@ -698,28 +538,65 @@
             display: flex;
             align-items: center;
             gap: 8px;
-            color: var(--gray-500);
+            color: var(--gray);
             font-style: italic;
         }
 
-        .followup-questions {
-            margin-top: 16px;
-            padding-top: 16px;
-            border-top: 1px dashed var(--gray-200);
+        .pdf-upload {
+            margin-bottom: 20px;
+            padding: 16px;
+            border: 2px dashed var(--border);
+            border-radius: 12px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        .pdf-upload:hover {
+            border-color: var(--primary);
+            background: rgba(99, 102, 241, 0.05);
+        }
+
+        .pdf-upload input {
+            display: none;
+        }
+
+        .pdf-status {
+            font-size: 12px;
+            color: var(--gray);
+            margin-top: 8px;
+            padding: 8px;
+            border-radius: 8px;
+            background: var(--gray-light);
+        }
+
+        .pdf-status.processing {
+            background: rgba(59, 130, 246, 0.1);
+            color: var(--info);
+        }
+
+        .pdf-status.success {
+            background: rgba(16, 185, 129, 0.1);
+            color: var(--secondary);
+        }
+
+        .pdf-status.error {
+            background: rgba(239, 68, 68, 0.1);
+            color: var(--danger);
         }
 
         /* Structured Answer Styles */
         .structured-answer {
             background: var(--white);
             border-radius: 12px;
-            padding: 16px;
+            padding: 20px;
             margin: 10px 0;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+            box-shadow: var(--shadow-lg);
             border-left: 4px solid var(--primary);
         }
 
         .answer-section {
-            margin-bottom: 12px;
+            margin-bottom: 16px;
         }
 
         .answer-section:last-child {
@@ -730,206 +607,245 @@
             color: var(--primary);
             font-weight: 600;
             margin-bottom: 8px;
-            font-size: 15px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
+            font-size: 16px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
         }
 
         .answer-section p {
             line-height: 1.6;
-            color: var(--gray-700);
+            color: var(--text);
+        }
+
+        /* Enhanced Answer Styles */
+        .enhanced-answer {
+            background: var(--white);
+            border-radius: 12px;
+            padding: 16px;
+            margin: 10px 0;
+            border: 1px solid var(--border);
+        }
+
+        .answer-header {
+            font-weight: 600;
+            color: var(--primary);
+            margin-bottom: 12px;
+            font-size: 16px;
+        }
+
+        .meddpicc-section, .bant-section {
+            background: rgba(99, 102, 241, 0.05);
+            border-radius: 8px;
+            padding: 12px;
+            margin: 12px 0;
+            border-left: 3px solid var(--primary);
+        }
+
+        .meddpicc-section h5, .bant-section h5 {
+            color: var(--primary-light);
+            margin-bottom: 8px;
             font-size: 14px;
         }
 
-        /* Responsive Design */
+        .meddpicc-section ul, .bant-section ul {
+            padding-left: 20px;
+        }
+
+        .meddpicc-section li, .bant-section li {
+            margin-bottom: 6px;
+            font-size: 14px;
+        }
+
+        .followup-section {
+            margin-top: 16px;
+            padding-top: 16px;
+            border-top: 1px dashed var(--border);
+        }
+
+        .followup-title {
+            font-weight: 600;
+            color: var(--primary);
+            margin-bottom: 8px;
+            font-size: 14px;
+        }
+
+        .followup-item {
+            background: var(--gray-light);
+            padding: 8px 12px;
+            border-radius: 6px;
+            margin-bottom: 6px;
+            font-size: 13px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .followup-item:hover {
+            background: var(--primary);
+            color: white;
+        }
+
+        /* Responsive */
         @media (max-width: 1400px) {
-            .main-content {
-                grid-template-columns: 1fr 1fr;
-                grid-template-rows: auto auto 1fr;
-                grid-template-areas: 
-                    "transcript context"
-                    "transcript manual-qa"
-                    "auto-qa manual-qa";
+            .container {
+                grid-template-columns: 1fr 1fr 1fr;
+            }
+            
+            .section:nth-child(5) {
+                grid-column: 1 / -1;
             }
         }
 
         @media (max-width: 1200px) {
-            body {
-                grid-template-columns: 1fr;
-                grid-template-rows: var(--header-height) auto 1fr;
-                grid-template-areas: 
-                    "header"
-                    "sidebar"
-                    "main";
+            .container {
+                grid-template-columns: 1fr 1fr;
+            }
+            
+            .section:nth-child(4),
+            .section:nth-child(5) {
+                grid-column: 1 / -1;
             }
 
             .sidebar {
-                width: 100%;
-                border-right: none;
-                border-bottom: var(--card-border);
-                flex-direction: row;
-                overflow-x: auto;
-                padding: 16px;
-            }
-
-            .sidebar-section {
-                min-width: 250px;
-            }
-
-            .main-content {
-                grid-template-columns: 1fr;
-                grid-template-rows: auto auto auto auto;
-                grid-template-areas: 
-                    "transcript"
-                    "context"
-                    "manual-qa"
-                    "auto-qa";
+                width: 350px;
             }
         }
 
         @media (max-width: 768px) {
-            .header {
-                flex-direction: column;
-                height: auto;
+            .container {
+                grid-template-columns: 1fr;
                 padding: 16px;
                 gap: 16px;
             }
-
+            
+            .header {
+                padding: 16px 20px;
+                flex-direction: column;
+                gap: 16px;
+            }
+            
+            .meeting-input {
+                width: 100%;
+                max-width: none;
+            }
+            
+            .controls {
+                width: 100%;
+                justify-content: center;
+            }
+            
             .logo {
                 font-size: 18px;
             }
 
-            .meeting-input {
-                width: 100%;
-                max-width: none;
-                margin: 0;
-            }
-
-            .controls {
-                width: 100%;
-                justify-content: center;
-                flex-wrap: wrap;
-            }
-
-            .btn {
-                padding: 8px 12px;
-                font-size: 13px;
-            }
-
             .sidebar {
-                flex-direction: column;
+                width: 100%;
+                right: -100%;
             }
 
-            .section-header {
-                padding: 12px 16px;
-            }
-
-            .section-content {
-                padding: 12px;
-            }
-        }
-
-        @media (max-width: 480px) {
-            :root {
-                --header-height: auto;
-                --sidebar-width: 100%;
-            }
-
-            .header {
-                padding: 12px;
-            }
-
-            .btn {
-                font-size: 12px;
-                padding: 6px 10px;
-            }
-
-            .status {
-                padding: 6px 12px;
-                font-size: 12px;
-            }
-
-            .meeting-link-input {
-                padding: 10px 12px;
-                font-size: 13px;
+            .sidebar.active {
+                right: 0;
             }
         }
     </style>
 </head>
 <body>
-    <!-- Sidebar -->
-    <div class="sidebar" id="sidebar">
+    <!-- Sidebar for Meeting Insights -->
+    <div class="sidebar" id="insightsSidebar">
+        <div class="sidebar-header">
+            <h3 class="sidebar-title">Meeting Insights</h3>
+            <button class="close-sidebar" id="closeSidebar">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        
         <div class="sidebar-section">
-            <h3 class="sidebar-title"><i class="fas fa-users"></i> Participants</h3>
-            <div class="participants-list" id="participantsList">
-                <div class="participant-item">
-                    <div class="participant-avatar">S</div>
-                    <div class="participant-details">
-                        <div class="participant-name">System</div>
-                        <div class="participant-sentiment sentiment-neutral">
-                            <i class="fas fa-meh"></i>
-                            neutral • Waiting for meeting to start
-                        </div>
-                    </div>
+            <h4 class="sidebar-section-title">
+                <i class="fas fa-users"></i> Participants
+            </h4>
+            <div id="participantsList">
+                <!-- Participants will be added here -->
+            </div>
+        </div>
+        
+        <div class="sidebar-section">
+            <h4 class="sidebar-section-title">
+                <i class="fas fa-chart-pie"></i> Sentiment Analysis
+            </h4>
+            <div id="sentimentAnalysis">
+                <!-- Sentiment analysis will be added here -->
+            </div>
+        </div>
+        
+        <div class="sidebar-section">
+            <h4 class="sidebar-section-title">
+                <i class="fas fa-lightbulb"></i> Expectations
+            </h4>
+            <div id="expectationsList">
+                <!-- Expectations will be added here -->
+            </div>
+        </div>
+        
+        <div class="sidebar-section">
+            <h4 class="sidebar-section-title">
+                <i class="fas fa-tasks"></i> Action Items
+            </h4>
+            <div id="actionItemsList">
+                <!-- Action items will be added here -->
+            </div>
+        </div>
+        
+        <div class="sidebar-section">
+            <h4 class="sidebar-section-title">
+                <i class="fas fa-file-alt"></i> Meeting Summary
+            </h4>
+            <div id="meetingSummary">
+                <!-- Meeting summary will be added here -->
+            </div>
+        </div>
+        
+        <button class="report-btn" id="generateReportBtn">
+            <i class="fas fa-file-pdf"></i> Generate PDF Report
+        </button>
+    </div>
+
+    <div class="container">
+        <!-- Header -->
+        <div class="header">
+            <div class="logo">
+                <i class="fas fa-robot"></i>
+                <span>AI Meeting Assistant</span>
+            </div>
+            <div class="meeting-input">
+                <input type="text" class="meeting-link-input" id="meetingLinkInput" placeholder="Enter Google Meet link (e.g., https://meet.google.com/abc-def-ghi)">
+                <button class="btn btn-primary" id="extractBtn">
+                    <i class="fas fa-link"></i> Extract ID
+                </button>
+            </div>
+            <div class="controls">
+                <div class="status inactive" id="meetingStatus">
+                    <i class="fas fa-circle"></i>
+                    <span>Not Connected</span>
                 </div>
+                <button class="btn btn-primary" id="testApiBtn">
+                    <i class="fas fa-flask"></i> Test API
+                </button>
+                <button class="btn" id="demoBtn" style="background: linear-gradient(135deg, #f59e0b, #fbbf24); color: white;">
+                    <i class="fas fa-play-circle"></i> Demo Mode
+                </button>
+                <button class="btn btn-primary" id="startBtn" disabled>
+                    <i class="fas fa-play"></i> Start Meeting
+                </button>
+                <button class="btn btn-danger" id="stopBtn" disabled>
+                    <i class="fas fa-stop"></i> Stop Meeting
+                </button>
+                <button class="btn btn-primary" id="insightsBtn">
+                    <i class="fas fa-chart-bar"></i> Insights
+                </button>
             </div>
         </div>
 
-        <div class="sidebar-section">
-            <h3 class="sidebar-title"><i class="fas fa-clipboard-list"></i> Meeting Summary</h3>
-            <div class="meeting-summary" id="meetingSummary">
-                Start a meeting to generate a summary of key points and decisions.
-            </div>
-        </div>
-
-        <div class="sidebar-section">
-            <h3 class="sidebar-title"><i class="fas fa-tasks"></i> Action Items</h3>
-            <div class="action-items" id="actionItems">
-                <div class="action-item">No action items yet</div>
-            </div>
-            <button class="btn btn-primary download-report" id="downloadReportBtn">
-                <i class="fas fa-file-pdf"></i> Download Report
-            </button>
-        </div>
-    </div>
-
-    <!-- Header -->
-    <div class="header">
-        <div class="logo">
-            <i class="fas fa-robot"></i>
-            <span>AI Meeting Assistant</span>
-        </div>
-        <div class="meeting-input">
-            <input type="text" class="meeting-link-input" id="meetingLinkInput" placeholder="Enter Google Meet link (e.g., https://meet.google.com/abc-def-ghi)">
-            <button class="btn btn-primary" id="extractBtn">
-                <i class="fas fa-link"></i> Extract ID
-            </button>
-        </div>
-        <div class="controls">
-            <div class="status inactive" id="meetingStatus">
-                <i class="fas fa-circle"></i>
-                <span>Not Connected</span>
-            </div>
-            <button class="btn btn-primary" id="testApiBtn">
-                <i class="fas fa-flask"></i> Test API
-            </button>
-            <button class="btn btn-warning" id="demoBtn">
-                <i class="fas fa-play-circle"></i> Demo Mode
-            </button>
-            <button class="btn btn-primary" id="startBtn" disabled>
-                <i class="fas fa-play"></i> Start
-            </button>
-            <button class="btn btn-danger" id="stopBtn" disabled>
-                <i class="fas fa-stop"></i> Stop
-            </button>
-        </div>
-    </div>
-
-    <!-- Main Content -->
-    <div class="main-content">
-        <!-- Transcript Section -->
-        <div class="section transcript-section">
+        <!-- Section 1: Live Transcript -->
+        <div class="section">
             <div class="section-header">
                 <div class="section-title">
                     <i class="fas fa-comments"></i> Live Transcript
@@ -939,7 +855,7 @@
                 <div class="transcript-container" id="transcriptContainer">
                     <div class="message">
                         <div class="message-header">
-                            <div class="speaker-icon">S</div>
+                            <div class="speaker-icon">?</div>
                             <span class="speaker-name">System</span>
                             <span class="message-time">00:00:00</span>
                         </div>
@@ -949,8 +865,8 @@
             </div>
         </div>
 
-        <!-- Context Section -->
-        <div class="section context-section">
+        <!-- Section 2: Context & Questions -->
+        <div class="section">
             <div class="section-header">
                 <div class="section-title">
                     <i class="fas fa-brain"></i> Context & Questions
@@ -959,21 +875,21 @@
             <div class="section-content">
                 <!-- PDF Upload -->
                 <div class="pdf-upload" onclick="document.getElementById('pdfInput').click()">
-                    <i class="fas fa-file-pdf"></i>
-                    <div>Upload Kore.ai PDFs for Enhanced Q&A</div>
-                    <div class="pdf-status" id="pdfStatus">No PDFs uploaded</div>
-                    <input type="file" id="pdfInput" accept=".pdf" multiple>
+                    <i class="fas fa-file-pdf" style="font-size: 24px; color: var(--primary); margin-bottom: 8px;"></i>
+                    <div>Upload Documents for Enhanced Q&A</div>
+                    <div class="pdf-status" id="pdfStatus">No documents uploaded</div>
+                    <input type="file" id="pdfInput" accept=".pdf,.docx,.xlsx,.pptx" multiple>
                 </div>
 
                 <!-- Context Window -->
                 <div class="context-window">
-                    <div class="context-title"><i class="fas fa-lightbulb"></i> Current Context</div>
+                    <div class="context-title">Current Context</div>
                     <div id="contextContent">No meeting context available yet. Start a meeting to generate context.</div>
                 </div>
 
                 <!-- Suggested Questions -->
                 <div class="suggested-questions">
-                    <div class="questions-title"><i class="fas fa-bolt"></i> Suggested Questions</div>
+                    <div class="questions-title">💡 Suggested Questions</div>
                     <div id="suggestedQuestions">
                         <div class="question-item">Start a meeting to generate smart questions...</div>
                     </div>
@@ -981,18 +897,18 @@
             </div>
         </div>
 
-        <!-- Manual Q&A Section -->
-        <div class="section manual-qa-section">
+        <!-- Section 3: Manual Q&A Chat -->
+        <div class="section">
             <div class="section-header">
                 <div class="section-title">
-                    <i class="fas fa-comment-dots"></i> Manual Q&A Chat
+                    <i class="fas fa-comments"></i> Manual Q&A Chat
                 </div>
             </div>
             <div class="section-content">
                 <div class="chat-container">
                     <div class="chat-messages" id="manualChatMessages">
                         <div class="chat-message chat-answer">
-                            <div>💬 Ask me anything about the meeting or Kore.ai! I'll search PDFs first, then use my knowledge.</div>
+                            <div>💬 Ask me anything about the meeting or uploaded documents! I'll provide detailed answers with analysis.</div>
                         </div>
                     </div>
                     <div class="chat-input-container">
@@ -1005,8 +921,8 @@
             </div>
         </div>
 
-        <!-- Auto Q&A Section -->
-        <div class="section auto-qa-section">
+        <!-- Section 4: Auto-Detected Questions -->
+        <div class="section">
             <div class="section-header">
                 <div class="section-title">
                     <i class="fas fa-magic"></i> Auto-Detected Q&A
@@ -1014,16 +930,9 @@
             </div>
             <div class="section-content">
                 <div class="chat-container">
-                    <div class="chat-messages" id="autoQaTop">
+                    <div class="chat-messages" id="autoChatMessages">
                         <div class="chat-message chat-answer">
                             <div>🤖 Questions detected from the meeting transcript will appear here with automatic answers!</div>
-                        </div>
-                    </div>
-                    
-                    <div class="followup-questions">
-                        <div class="questions-title"><i class="fas fa-arrow-right"></i> Follow-up Questions</div>
-                        <div id="followupQuestions">
-                            <div class="question-item">Ask a question first to generate follow-ups</div>
                         </div>
                     </div>
                 </div>
@@ -1031,6 +940,1088 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js"></script>
+    <script>
+        // Configuration - Hardcoded API Keys
+        const CONFIG = {
+            VEXA_API_KEY: '22eQLuhB464BmSRRD3NDc9wnjwg9IRrAiWVxmVSW',
+            GROQ_API_KEY: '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',
+            VEXA_BASE_URL: 'https://gateway.dev.vexa.ai',
+            GROQ_API_URL: 'https://api.groq.com/openai/v1/chat/completions',
+            GROQ_MODEL: 'llama3-70b-8192',
+            MEETING_PLATFORM: 'google_meet',
+            MEETING_ID: null, // Will be extracted from URL
+            POLL_INTERVAL: 3000,
+            QUESTION_INTERVAL: 30000
+        };
+
+        // State
+        let meetingActive = false;
+        let isDemoMode = false;
+        let transcriptData = [];
+        let processedTranscripts = new Set(); // Track processed transcripts to avoid duplicates
+        let contextData = '';
+        let uploadedPDFs = [];
+        let pdfContent = '';
+        let transcriptInterval, questionInterval;
+        let lastSpeaker = null; // Track last speaker for bubble grouping
+        let lastMessageElement = null; // Track last message element
+
+        // Question Detection State
+        let questionBuffer = '';
+        let questionTimeout = null;
+        let lastQuestionSpeaker = null;
+        let pendingQuestions = new Map(); // Track pending questions by speaker
+
+        // Meeting Insights State
+        let meetingInsights = {
+            participants: [],
+            sentiments: {},
+            expectations: {},
+            actionItems: [],
+            meetingSummary: ''
+        };
+
+        // DOM Elements
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const testApiBtn = document.getElementById('testApiBtn');
+        const demoBtn = document.getElementById('demoBtn');
+        const extractBtn = document.getElementById('extractBtn');
+        const meetingStatus = document.getElementById('meetingStatus');
+        const meetingLinkInput = document.getElementById('meetingLinkInput');
+        const transcriptContainer = document.getElementById('transcriptContainer');
+        const contextContent = document.getElementById('contextContent');
+        const suggestedQuestions = document.getElementById('suggestedQuestions');
+        const manualChatMessages = document.getElementById('manualChatMessages');
+        const autoChatMessages = document.getElementById('autoChatMessages');
+        const manualChatInput = document.getElementById('manualChatInput');
+        const manualChatSend = document.getElementById('manualChatSend');
+        const pdfInput = document.getElementById('pdfInput');
+        const pdfStatus = document.getElementById('pdfStatus');
+        const insightsBtn = document.getElementById('insightsBtn');
+        const insightsSidebar = document.getElementById('insightsSidebar');
+        const closeSidebar = document.getElementById('closeSidebar');
+        const participantsList = document.getElementById('participantsList');
+        const sentimentAnalysis = document.getElementById('sentimentAnalysis');
+        const expectationsList = document.getElementById('expectationsList');
+        const actionItemsList = document.getElementById('actionItemsList');
+        const meetingSummary = document.getElementById('meetingSummary');
+        const generateReportBtn = document.getElementById('generateReportBtn');
+
+        // Event Listeners
+        startBtn.addEventListener('click', startMeeting);
+        stopBtn.addEventListener('click', stopMeeting);
+        testApiBtn.addEventListener('click', testApiConnection);
+        demoBtn.addEventListener('click', startDemoMode);
+        extractBtn.addEventListener('click', extractMeetingId);
+        manualChatSend.addEventListener('click', sendManualQuestion);
+        manualChatInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendManualQuestion();
+        });
+        meetingLinkInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') extractMeetingId();
+        });
+        pdfInput.addEventListener('change', handlePDFUpload);
+        insightsBtn.addEventListener('click', toggleInsightsSidebar);
+        closeSidebar.addEventListener('click', toggleInsightsSidebar);
+        generateReportBtn.addEventListener('click', generatePDFReport);
+
+        // Toggle Insights Sidebar
+        function toggleInsightsSidebar() {
+            insightsSidebar.classList.toggle('active');
+        }
+
+        // Demo Mode (for testing without API)
+        function startDemoMode() {
+            alert('🎭 Starting Demo Mode!\n\nThis will simulate a meeting with fake transcript data so you can test the AI features without needing API access.');
+            
+            meetingActive = true;
+            isDemoMode = true;
+            startBtn.disabled = true;
+            demoBtn.disabled = true;
+            stopBtn.disabled = false;
+            updateStatus('Demo Meeting Active', 'active');
+            
+            // Clear transcript
+            transcriptContainer.innerHTML = '';
+            transcriptData = [];
+            processedTranscripts.clear();
+            lastSpeaker = null;
+            lastMessageElement = null;
+            
+            // Demo transcript data
+            const demoMessages = [
+                { speaker: 'John', text: 'Good morning everyone, thanks for joining our product strategy meeting.', time: 1 },
+                { speaker: 'John', text: 'Today we will discuss our AI roadmap and market positioning.', time: 2 },
+                { speaker: 'Sarah', text: 'Hi John! I have the latest market analysis ready to share.', time: 3 },
+                { speaker: 'Mike', text: 'Great! I also prepared the technical feasibility report for the new AI features.', time: 4 },
+                { speaker: 'John', text: 'Perfect. Sarah, could you start with the market insights?', time: 5 },
+                { speaker: 'John', text: 'What are customers asking for exactly?', time: 6 },
+                { speaker: 'Sarah', text: 'Based on our surveys, 85% of customers want better AI-powered automation.', time: 7 },
+                { speaker: 'Sarah', text: 'They specifically mentioned wanting smart meeting assistants.', time: 8 },
+                { speaker: 'Mike', text: 'That aligns with our technical roadmap.', time: 9 },
+                { speaker: 'Mike', text: 'We can implement conversational AI using GROQ and transcription via Vexa.ai.', time: 10 },
+                { speaker: 'John', text: 'How long would the development timeline be for a minimum viable product?', time: 11 },
+                { speaker: 'Mike', text: 'I estimate 3-4 months for core features: transcript capture, context summarization, and Q&A capabilities.', time: 12 },
+                { speaker: 'Sarah', text: 'What about the pricing strategy?', time: 13 },
+                { speaker: 'Sarah', text: 'How should we position this against competitors?', time: 14 },
+                { speaker: 'John', text: 'Good question. Let me research what similar AI meeting tools are charging in the market.', time: 15 }
+            ];
+            
+            // Simulate real-time transcript
+            let messageIndex = 0;
+            const demoInterval = setInterval(() => {
+                if (messageIndex >= demoMessages.length) {
+                    clearInterval(demoInterval);
+                    // Start generating questions after transcript
+                    generateQuestions();
+                    questionInterval = setInterval(generateQuestions, CONFIG.QUESTION_INTERVAL);
+                    return;
+                }
+                
+                const msg = demoMessages[messageIndex];
+                const segment = {
+                    speaker: msg.speaker,
+                    text: msg.text,
+                    start_time: Date.now() / 1000 - (15 - msg.time)
+                };
+                
+                addTranscriptMessage(segment);
+                transcriptData.push(segment);
+                
+                // Check for questions with debouncing
+                if (isQuestion(segment.text)) {
+                    handleQuestionDetection(segment.speaker, segment.text);
+                }
+                
+                messageIndex++;
+                
+                // Update context after a few messages
+                if (messageIndex % 3 === 0) {
+                    updateContext();
+                }
+
+                // Update meeting insights periodically
+                if (messageIndex % 5 === 0) {
+                    updateMeetingInsights();
+                }
+            }, 1500); // Add message every 1.5 seconds
+            
+            console.log('Demo mode started');
+        }
+
+        // Update Meeting Insights
+        async function updateMeetingInsights() {
+            if (transcriptData.length === 0) return;
+
+            try {
+                const recentMessages = transcriptData
+                    .map(msg => `${msg.speaker || 'Unknown'}: ${msg.text}`)
+                    .join('\n');
+
+                // Get participants
+                const participants = [...new Set(transcriptData.map(msg => msg.speaker || 'Unknown'))];
+                meetingInsights.participants = participants;
+
+                // Generate insights
+                const response = await fetch(CONFIG.GROQ_API_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
+                    },
+                    body: JSON.stringify({
+                        model: CONFIG.GROQ_MODEL,
+                        messages: [{
+                            role: 'user',
+                            content: `Analyze this meeting transcript and provide insights in JSON format with these keys:
+                            - participants: array of participant names
+                            - sentiments: object with participant names as keys and values "positive", "neutral", or "negative"
+                            - expectations: object with participant names as keys and their expectations from the meeting
+                            - action_items: array of action items
+                            - meeting_summary: 3-4 sentence summary of the meeting
+
+                            Transcript:\n${recentMessages}`
+                        }],
+                        response_format: { type: "json_object" },
+                        max_tokens: 1000
+                    })
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    const insights = data.choices?.[0]?.message?.content;
+                    
+                    if (insights) {
+                        try {
+                            const parsedInsights = JSON.parse(insights);
+                            meetingInsights = {
+                                ...meetingInsights,
+                                sentiments: parsedInsights.sentiments || {},
+                                expectations: parsedInsights.expectations || {},
+                                actionItems: parsedInsights.action_items || [],
+                                meetingSummary: parsedInsights.meeting_summary || ''
+                            };
+                            renderMeetingInsights();
+                        } catch (e) {
+                            console.error('Error parsing insights:', e);
+                        }
+                    }
+                }
+            } catch (error) {
+                console.error('Error updating meeting insights:', error);
+            }
+        }
+
+        // Render Meeting Insights
+        function renderMeetingInsights() {
+            // Participants
+            participantsList.innerHTML = '';
+            meetingInsights.participants.forEach(participant => {
+                const sentiment = meetingInsights.sentiments[participant] || 'neutral';
+                const participantDiv = document.createElement('div');
+                participantDiv.className = 'participant-item';
+                participantDiv.innerHTML = `
+                    <div>
+                        <span class="sentiment-indicator sentiment-${sentiment}"></span>
+                        <span class="participant-name">${participant}</span>
+                    </div>
+                    <span class="sentiment-label">${sentiment}</span>
+                `;
+                participantsList.appendChild(participantDiv);
+            });
+
+            // Sentiment Analysis
+            sentimentAnalysis.innerHTML = '';
+            const sentimentCounts = {
+                positive: 0,
+                neutral: 0,
+                negative: 0
+            };
+            
+            Object.values(meetingInsights.sentiments).forEach(sentiment => {
+                sentimentCounts[sentiment]++;
+            });
+            
+            for (const [sentiment, count] of Object.entries(sentimentCounts)) {
+                if (count > 0) {
+                    const sentimentDiv = document.createElement('div');
+                    sentimentDiv.className = 'participant-item';
+                    sentimentDiv.innerHTML = `
+                        <div>
+                            <span class="sentiment-indicator sentiment-${sentiment}"></span>
+                            <span>${sentiment.charAt(0).toUpperCase() + sentiment.slice(1)}</span>
+                        </div>
+                        <span>${count}</span>
+                    `;
+                    sentimentAnalysis.appendChild(sentimentDiv);
+                }
+            }
+
+            // Expectations
+            expectationsList.innerHTML = '';
+            for (const [participant, expectation] of Object.entries(meetingInsights.expectations)) {
+                const expectationDiv = document.createElement('div');
+                expectationDiv.className = 'action-item';
+                expectationDiv.innerHTML = `
+                    <strong>${participant}:</strong> ${expectation}
+                `;
+                expectationsList.appendChild(expectationDiv);
+            }
+
+            // Action Items
+            actionItemsList.innerHTML = '';
+            meetingInsights.actionItems.forEach(item => {
+                const actionDiv = document.createElement('div');
+                actionDiv.className = 'action-item';
+                actionDiv.textContent = item;
+                actionItemsList.appendChild(actionDiv);
+            });
+
+            // Meeting Summary
+            meetingSummary.innerHTML = meetingInsights.meetingSummary || 'No summary available yet.';
+        }
+
+        // Generate PDF Report
+        async function generatePDFReport() {
+            try {
+                generateReportBtn.disabled = true;
+                generateReportBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Generating...';
+
+                const reportData = {
+                    title: 'Meeting Report',
+                    date: new Date().toLocaleString(),
+                    participants: meetingInsights.participants.map(p => ({
+                        name: p,
+                        sentiment: meetingInsights.sentiments[p] || 'neutral',
+                        expectation: meetingInsights.expectations[p] || 'Not specified'
+                    })),
+                    summary: meetingInsights.meetingSummary,
+                    actionItems: meetingInsights.actionItems,
+                    qa: [] // Could add Q&A from chat if available
+                };
+
+                const response = await fetch('/generate_report', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(reportData)
+                });
+
+                if (response.ok) {
+                    const blob = await response.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'meeting_report.pdf';
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    window.URL.revokeObjectURL(url);
+                } else {
+                    throw new Error('Failed to generate report');
+                }
+            } catch (error) {
+                console.error('Error generating PDF report:', error);
+                alert('Failed to generate report: ' + error.message);
+            } finally {
+                generateReportBtn.disabled = false;
+                generateReportBtn.innerHTML = '<i class="fas fa-file-pdf"></i> Generate PDF Report';
+            }
+        }
+
+        // Test API Connection
+        async function testApiConnection() {
+            try {
+                testApiBtn.disabled = true;
+                testApiBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Testing...';
+                updateStatus('Testing API...', 'connecting');
+
+                console.log('Testing Vexa.ai API connection...');
+                console.log('API Key:', CONFIG.VEXA_API_KEY.substring(0, 10) + '...');
+                console.log('Base URL:', CONFIG.VEXA_BASE_URL);
+
+                // Test with a simple GET request first
+                const testResponse = await fetch(`${CONFIG.VEXA_BASE_URL}/bots`, {
+                    method: 'GET',
+                    headers: {
+                        'X-API-Key': CONFIG.VEXA_API_KEY
+                    }
+                });
+
+                console.log('Test response status:', testResponse.status);
+                
+                if (testResponse.ok) {
+                    const data = await testResponse.text();
+                    console.log('Test response data:', data);
+                    alert('✅ API Connection Successful!\nYou can now start meetings.');
+                    updateStatus('API Connected', 'active');
+                } else {
+                    const errorText = await testResponse.text();
+                    console.error('Test API Error:', errorText);
+                    alert(`❌ API Connection Failed!\nStatus: ${testResponse.status}\nError: ${errorText}`);
+                    updateStatus('API Test Failed', 'inactive');
+                }
+            } catch (error) {
+                console.error('Test API Error:', error);
+                if (error.name === 'TypeError' && error.message.includes('fetch')) {
+                    alert(`❌ Network Error!\nThis might be a CORS issue or network connectivity problem.\nError: ${error.message}\n\nTry:\n1. Check your internet connection\n2. Run from a web server (not file://)\n3. Check if the API endpoint is correct`);
+                } else {
+                    alert(`❌ API Test Error: ${error.message}`);
+                }
+                updateStatus('Network Error', 'inactive');
+            } finally {
+                testApiBtn.disabled = false;
+                testApiBtn.innerHTML = '<i class="fas fa-flask"></i> Test API';
+            }
+        }
+
+        // Extract Meeting ID from Google Meet URL
+        function extractMeetingId() {
+            const url = meetingLinkInput.value.trim();
+            if (!url) {
+                alert('Please enter a Google Meet link');
+                return;
+            }
+
+            // Extract meeting ID from Google Meet URL pattern
+            const match = url.match(/https?:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/i);
+            if (match && match[1]) {
+                CONFIG.MEETING_ID = match[1];
+                startBtn.disabled = false;
+                updateStatus(`Ready to join: ${CONFIG.MEETING_ID}`, 'inactive');
+                extractBtn.innerHTML = '<i class="fas fa-check"></i> Ready';
+                extractBtn.disabled = true;
+                console.log('Meeting ID extracted:', CONFIG.MEETING_ID);
+            } else {
+                alert('Invalid Google Meet URL. Please use format: https://meet.google.com/abc-def-ghi');
+            }
+        }
+
+        // Start Meeting
+        async function startMeeting() {
+            if (!CONFIG.MEETING_ID) {
+                alert('Please extract meeting ID first');
+                return;
+            }
+            try {
+                startBtn.disabled = true;
+                updateStatus('Connecting...', 'connecting');
+
+                // Start Vexa.ai bot
+                const response = await fetch(`${CONFIG.VEXA_BASE_URL}/bots`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-API-Key': CONFIG.VEXA_API_KEY
+                    },
+                    body: JSON.stringify({
+                        platform: CONFIG.MEETING_PLATFORM,
+                        native_meeting_id: CONFIG.MEETING_ID,
+                        bot_name: 'AI Assistant'
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error('Failed to start meeting');
+                }
+
+                meetingActive = true;
+                isDemoMode = false;
+                startBtn.disabled = true;
+                demoBtn.disabled = true;
+                stopBtn.disabled = false;
+                updateStatus('Meeting Active', 'active');
+
+                // Clear transcript
+                transcriptContainer.innerHTML = '';
+                transcriptData = [];
+                processedTranscripts.clear();
+                lastSpeaker = null;
+                lastMessageElement = null;
+
+                // Start polling
+                transcriptInterval = setInterval(fetchTranscript, CONFIG.POLL_INTERVAL);
+                questionInterval = setInterval(generateQuestions, CONFIG.QUESTION_INTERVAL);
+
+                console.log('Meeting started successfully');
+            } catch (error) {
+                console.error('Error starting meeting:', error);
+                alert('Failed to start meeting: ' + error.message);
+                startBtn.disabled = false;
+                updateStatus('Connection Failed', 'inactive');
+            }
+        }
+
+        // Stop Meeting
+        async function stopMeeting() {
+            try {
+                updateStatus('Ending...', 'connecting');
+
+                // Only call API if not in demo mode
+                if (CONFIG.MEETING_ID && !isDemoMode) {
+                    const response = await fetch(`${CONFIG.VEXA_BASE_URL}/bots/${CONFIG.MEETING_PLATFORM}/${CONFIG.MEETING_ID}`, {
+                        method: 'DELETE',
+                        headers: {
+                            'X-API-Key': CONFIG.VEXA_API_KEY
+                        }
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Failed to stop meeting');
+                    }
+                }
+
+                meetingActive = false;
+                isDemoMode = false;
+                startBtn.disabled = false;
+                demoBtn.disabled = false;
+                stopBtn.disabled = true;
+                updateStatus('Meeting Ended', 'inactive');
+
+                clearInterval(transcriptInterval);
+                clearInterval(questionInterval);
+
+                console.log('Meeting stopped successfully');
+            } catch (error) {
+                console.error('Error stopping meeting:', error);
+                alert('Failed to stop meeting: ' + error.message);
+            }
+        }
+
+        // Update Status
+        function updateStatus(text, type) {
+            meetingStatus.innerHTML = `<i class="fas fa-circle"></i> <span>${text}</span>`;
+            meetingStatus.className = `status ${type}`;
+        }
+
+        // Fetch Transcript with Enhanced Deduplication
+        async function fetchTranscript() {
+            if (!meetingActive) return;
+
+            try {
+                console.log('Fetching transcript for meeting:', CONFIG.MEETING_ID);
+                
+                const response = await fetch(`${CONFIG.VEXA_BASE_URL}/transcripts/${CONFIG.MEETING_PLATFORM}/${CONFIG.MEETING_ID}`, {
+                    headers: {
+                        'X-API-Key': CONFIG.VEXA_API_KEY
+                    }
+                });
+
+                console.log('Transcript response status:', response.status);
+
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    console.error('Transcript fetch error:', errorText);
+                    return;
+                }
+
+                const data = await response.json();
+                console.log('Transcript data received:', data);
+                
+                const segments = Array.isArray(data) ? data : (data.segments || []);
+
+                // Enhanced filtering and deduplication
+                const newSegments = segments.filter(segment => {
+                    if (!segment.text || !segment.text.trim()) return false;
+                    
+                    // Create unique identifier for segment
+                    const segmentId = `${segment.speaker}-${segment.text.trim()}-${Math.floor(segment.start_time || 0)}`;
+                    
+                    // Skip if already processed
+                    if (processedTranscripts.has(segmentId)) return false;
+                    
+                    // Filter out very short or nonsensical text
+                    const text = segment.text.trim();
+                    if (text.length < 3) return false;
+                    
+                    // Filter out common filler words/phrases that appear repeatedly
+                    const fillerPhrases = ['thank you', 'okay', 'yeah', 'yes', 'no', 'hello', 'hi'];
+                    if (fillerPhrases.includes(text.toLowerCase()) && 
+                        transcriptData.some(t => t.text && t.text.toLowerCase() === text.toLowerCase())) {
+                        return false;
+                    }
+                    
+                    processedTranscripts.add(segmentId);
+                    return true;
+                });
+
+                if (newSegments.length > 0) {
+                    console.log('Processing', newSegments.length, 'new unique segments');
+                }
+                
+                newSegments.forEach(segment => {
+                    addTranscriptMessage(segment);
+                    transcriptData.push(segment);
+
+                    // Check for questions with improved detection
+                    if (isQuestion(segment.text)) {
+                        handleQuestionDetection(segment.speaker, segment.text);
+                    }
+                });
+
+                // Update context if we have new data
+                if (newSegments.length > 0) {
+                    updateContext();
+                    updateMeetingInsights();
+                }
+            } catch (error) {
+                console.error('Error fetching transcript:', error);
+            }
+        }
+
+        // Enhanced Question Detection with Debouncing
+        function handleQuestionDetection(speaker, text) {
+            const questionKey = speaker || 'unknown';
+            
+            // Clear any existing timeout for this speaker
+            if (pendingQuestions.has(questionKey)) {
+                clearTimeout(pendingQuestions.get(questionKey).timeout);
+            }
+            
+            // Set new timeout to wait for complete question
+            const timeout = setTimeout(() => {
+                // Process the complete question after delay
+                askAutoQuestion(text, speaker);
+                pendingQuestions.delete(questionKey);
+            }, 3000); // Wait 3 seconds for question completion
+            
+            // Store pending question with timeout
+            pendingQuestions.set(questionKey, {
+                text: text,
+                timeout: timeout,
+                speaker: speaker
+            });
+            
+            console.log(`Question detected from ${speaker}, waiting for completion...`);
+        }
+
+        // Enhanced Add Transcript Message with Speaker Grouping
+        function addTranscriptMessage(segment) {
+            const timestamp = segment.start_time ? new Date(segment.start_time * 1000) : new Date();
+            const timeStr = timestamp.toLocaleTimeString();
+            const speaker = segment.speaker || 'Unknown';
+
+            // Check if same speaker as last message
+            if (lastSpeaker === speaker && lastMessageElement) {
+                // Append to existing message bubble
+                const existingText = lastMessageElement.querySelector('.message-text');
+                existingText.innerHTML += ` ${segment.text}`;
+                
+                // Update timestamp
+                const timeElement = lastMessageElement.querySelector('.message-time');
+                timeElement.textContent = timeStr;
+            } else {
+                // Create new message bubble for different speaker
+                const messageDiv = document.createElement('div');
+                messageDiv.className = 'message';
+
+                messageDiv.innerHTML = `
+                    <div class="message-header">
+                        <div class="speaker-icon">${speaker.charAt(0).toUpperCase()}</div>
+                        <span class="speaker-name">${speaker}</span>
+                        <span class="message-time">${timeStr}</span>
+                    </div>
+                    <div class="message-text">${segment.text}</div>
+                `;
+
+                transcriptContainer.appendChild(messageDiv);
+                lastMessageElement = messageDiv;
+                lastSpeaker = speaker;
+            }
+            
+            transcriptContainer.scrollTop = transcriptContainer.scrollHeight;
+        }
+
+        // Check if text is a question
+        function isQuestion(text) {
+            if (!text || text.trim().length < 5) return false;
+            
+            const questionWords = ['what', 'when', 'who', 'where', 'why', 'how', 'which', 'can', 'could', 'would', 'will', 'is', 'are', 'do', 'does', 'did', 'should', 'shall', 'may', 'might'];
+            const firstWord = text.trim().toLowerCase().split(' ')[0].replace(/[^a-z]/g, '');
+            
+            // Check for question words or question mark
+            return questionWords.includes(firstWord) || text.trim().endsWith('?');
+        }
+
+        // Update Context
+        async function updateContext() {
+            if (transcriptData.length === 0) return;
+
+            try {
+                // Get last 10 messages for context
+                const recentMessages = transcriptData.slice(-10)
+                    .map(msg => `${msg.speaker || 'Unknown'}: ${msg.text}`)
+                    .join('\n');
+
+                const response = await fetch(CONFIG.GROQ_API_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
+                    },
+                    body: JSON.stringify({
+                        model: CONFIG.GROQ_MODEL,
+                        messages: [{
+                            role: 'user',
+                            content: `Summarize the key points from this meeting conversation in 3-4 bullet points:\n\n${recentMessages}`
+                        }],
+                        max_tokens: 300
+                    })
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    const summary = data.choices?.[0]?.message?.content || 'Unable to generate context';
+                    contextContent.textContent = summary;
+                    contextData = summary;
+                }
+            } catch (error) {
+                console.error('Error updating context:', error);
+            }
+        }
+
+        // Generate Questions
+        async function generateQuestions() {
+            if (!meetingActive || transcriptData.length === 0) return;
+
+            try {
+                const recentMessages = transcriptData.slice(-10)
+                    .map(msg => `${msg.speaker || 'Unknown'}: ${msg.text}`)
+                    .join('\n');
+
+                const response = await fetch(CONFIG.GROQ_API_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
+                    },
+                    body: JSON.stringify({
+                        model: CONFIG.GROQ_MODEL,
+                        messages: [{
+                            role: 'user',
+                            content: `Based on this meeting conversation, generate 3 relevant questions that would be valuable to ask next:\n\n${recentMessages}\n\nFormat as: 1. [Question]\n2. [Question]\n3. [Question]`
+                        }],
+                        max_tokens: 300
+                    })
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    const output = data.choices?.[0]?.message?.content || '';
+                    displaySuggestedQuestions(output);
+                }
+            } catch (error) {
+                console.error('Error generating questions:', error);
+            }
+        }
+
+        // Display Suggested Questions
+        function displaySuggestedQuestions(output) {
+            const questions = output.split('\n')
+                .filter(line => /^\d+\./.test(line.trim()))
+                .map(line => line.replace(/^\d+\.\s*/, '').trim())
+                .slice(0, 3);
+
+            suggestedQuestions.innerHTML = '';
+            questions.forEach(question => {
+                const questionDiv = document.createElement('div');
+                questionDiv.className = 'question-item';
+                questionDiv.textContent = question;
+                questionDiv.onclick = () => askManualQuestion(question);
+                suggestedQuestions.appendChild(questionDiv);
+            });
+        }
+
+        // Send Manual Question
+        function sendManualQuestion() {
+            const question = manualChatInput.value.trim();
+            if (!question) return;
+
+            manualChatInput.value = '';
+            askManualQuestion(question);
+        }
+
+        // Ask Manual Question
+        async function askManualQuestion(question) {
+            // Add question to manual chat
+            addChatMessage(question, 'question', manualChatMessages);
+
+            // Show loading
+            const loadingDiv = addChatMessage('Thinking...', 'answer', manualChatMessages, true);
+
+            try {
+                const answer = await processQuestion(question);
+                updateChatMessage(loadingDiv, answer);
+            } catch (error) {
+                console.error('Error answering manual question:', error);
+                updateChatMessage(loadingDiv, 'Sorry, I encountered an error while processing your question.');
+            }
+        }
+
+        // Ask Auto-Detected Question (from transcript)
+        async function askAutoQuestion(question, speaker = 'Unknown') {
+            // Add question to auto chat
+            addChatMessage(`🎤 ${speaker}: "${question}"`, 'question', autoChatMessages);
+
+            // Show loading
+            const loadingDiv = addChatMessage('Auto-analyzing...', 'answer', autoChatMessages, true);
+
+            try {
+                const answer = await processQuestion(question);
+                updateChatMessage(loadingDiv, answer);
+            } catch (error) {
+                console.error('Error answering auto question:', error);
+                updateChatMessage(loadingDiv, 'Sorry, I encountered an error while processing this question.');
+            }
+        }
+
+        // Process Question (Universal logic for both manual and auto)
+        async function processQuestion(question) {
+            try {
+                // First check if we have PDF content
+                const hasPDFContent = pdfContent && pdfContent.length > 0;
+                
+                // Enhanced system prompt
+                const systemPrompt = `You are a sales expert assistant. Provide detailed, comprehensive answers to questions. 
+Your response should include:
+1. A detailed answer to the question
+2. If the question involves HealthAssist, include a MEDDPICC breakdown
+3. Always include a BANT analysis at the end
+
+Structure your response clearly with appropriate headings.`;
+
+                // Prepare context
+                const recentMessages = transcriptData.slice(-10)
+                    .map(msg => `${msg.speaker || 'Unknown'}: ${msg.text}`)
+                    .join('\n');
+                
+                const context = `Meeting Context:\n${recentMessages}\n\nCurrent Summary: ${contextData}`;
+                
+                // If we have PDF content, include it in the context
+                const fullContext = hasPDFContent 
+                    ? `${context}\n\nDocument Context:\n${pdfContent.substring(0, 2000)}...`
+                    : context;
+
+                const messages = [{
+                    role: 'system',
+                    content: systemPrompt
+                }, {
+                    role: 'user',
+                    content: `Context:\n${fullContext}\n\nQuestion: ${question}`
+                }];
+
+                // Get the initial answer
+                const response = await fetch(CONFIG.GROQ_API_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
+                    },
+                    body: JSON.stringify({
+                        model: CONFIG.GROQ_MODEL,
+                        messages: messages,
+                        max_tokens: 2000
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error('Failed to get answer from API');
+                }
+
+                const data = await response.json();
+                let answer = data.choices?.[0]?.message?.content || 'Unable to process your question.';
+
+                // Check if HealthAssist is mentioned and needs MEDDPICC
+                const needsMeddpicc = question.toLowerCase().includes('healthassist');
+                
+                // Generate follow-up questions
+                const followups = await generateFollowupQuestions(question, answer);
+                
+                // Construct the enhanced answer
+                let enhancedAnswer = `<div class="enhanced-answer">
+                    <div class="answer-header">Detailed Answer:</div>
+                    <div class="answer-content">${answer}</div>`;
+
+                if (needsMeddpicc) {
+                    enhancedAnswer += `
+                    <div class="meddpicc-section">
+                        <h5>MEDDPICC Breakdown for HealthAssist:</h5>
+                        <ul>
+                            <li><strong>Metrics:</strong> Key performance indicators and success metrics</li>
+                            <li><strong>Economic Buyer:</strong> Who controls the budget</li>
+                            <li><strong>Decision Criteria:</strong> Factors influencing the purchase decision</li>
+                            <li><strong>Decision Process:</strong> Steps in the buying process</li>
+                            <li><strong>Paper Process:</strong> Contracting and approval workflow</li>
+                            <li><strong>Identify Pain:</strong> Problems being solved</li>
+                            <li><strong>Champion:</strong> Internal advocate</li>
+                            <li><strong>Competition:</strong> Alternative solutions</li>
+                        </ul>
+                    </div>`;
+                }
+
+                enhancedAnswer += `
+                    <div class="bant-section">
+                        <h5>BANT Analysis:</h5>
+                        <ul>
+                            <li><strong>Budget:</strong> Financial considerations and constraints</li>
+                            <li><strong>Authority:</strong> Decision makers and influencers</li>
+                            <li><strong>Need:</strong> Business requirements and pain points</li>
+                            <li><strong>Timing:</strong> Implementation timeline and urgency</li>
+                        </ul>
+                    </div>`;
+
+                if (followups.length > 0) {
+                    enhancedAnswer += `
+                    <div class="followup-section">
+                        <div class="followup-title">💡 You might also ask:</div>
+                        ${followups.map(f => `<div class="followup-item" onclick="askManualQuestion('${f.replace(/'/g, "\\'")}')">${f}</div>`).join('')}
+                    </div>`;
+                }
+
+                enhancedAnswer += `</div>`;
+
+                return enhancedAnswer;
+                
+            } catch (error) {
+                console.error('Error processing question:', error);
+                return 'Sorry, I encountered an error while processing your question.';
+            }
+        }
+
+        // Generate Follow-up Questions
+        async function generateFollowupQuestions(question, answer) {
+            try {
+                const response = await fetch(CONFIG.GROQ_API_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${CONFIG.GROQ_API_KEY}`
+                    },
+                    body: JSON.stringify({
+                        model: CONFIG.GROQ_MODEL,
+                        messages: [{
+                            role: 'user',
+                            content: `Original Question: ${question}\n\nAnswer: ${answer}\n\nGenerate 3 relevant follow-up questions that would naturally come next in the conversation. Format each question on a new line.`
+                        }],
+                        max_tokens: 300
+                    })
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    const followupsText = data.choices?.[0]?.message?.content || '';
+                    const followups = followupsText.split('\n')
+                        .map(f => f.trim())
+                        .filter(f => f.length > 0 && !f.match(/^\d+\./))
+                        .slice(0, 3);
+                    return followups;
+                }
+                return [];
+            } catch (error) {
+                console.error('Error generating follow-ups:', error);
+                return [];
+            }
+        }
+
+        // Add Chat Message
+        function addChatMessage(message, type, container, isLoading = false) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `chat-message chat-${type}`;
+            
+            if (isLoading) {
+                messageDiv.innerHTML = `<div class="loading-text"><div class="loading"></div>${message}</div>`;
+            } else {
+                messageDiv.textContent = message;
+            }
+
+            container.insertBefore(messageDiv, container.firstChild);
+            return messageDiv;
+        }
+
+        // Update Chat Message
+        function updateChatMessage(messageDiv, newContent) {
+            messageDiv.innerHTML = newContent;
+        }
+
+        // Handle PDF Upload with Robust Processing
+        async function handlePDFUpload(event) {
+            const files = Array.from(event.target.files);
+            if (files.length === 0) return;
+
+            uploadedPDFs = files;
+            pdfStatus.className = 'pdf-status processing';
+            pdfStatus.innerHTML = `<div class="loading-text"><div class="loading"></div>Processing ${files.length} document(s)...</div>`;
+
+            try {
+                console.log('Processing documents with PDF.js...');
+                let allContent = '';
+                
+                for (const file of files) {
+                    console.log(`Processing: ${file.name}`);
+                    const fileContent = await extractTextFromPDF(file);
+                    allContent += `\n\n--- ${file.name} ---\n${fileContent}\n`;
+                }
+                
+                pdfContent = allContent;
+                pdfStatus.className = 'pdf-status success';
+                pdfStatus.innerHTML = `✅ ${files.length} document(s) processed successfully: ${files.map(f => f.name).join(', ')}`;
+                console.log('Total extracted content length:', pdfContent.length);
+                console.log('Sample content:', pdfContent.substring(0, 500) + '...');
+                
+                // Test the content extraction
+                if (pdfContent.length < 100) {
+                    pdfStatus.className = 'pdf-status error';
+                    pdfStatus.innerHTML = `⚠️ Warning: Very little text extracted. Documents might be image-based or encrypted.`;
+                }
+                
+            } catch (error) {
+                console.error('Error processing documents:', error);
+                pdfStatus.className = 'pdf-status error';
+                pdfStatus.innerHTML = `❌ Error processing documents: ${error.message}`;
+            }
+        }
+
+        // Extract Text from PDF using PDF.js
+        async function extractTextFromPDF(file) {
+            return new Promise((resolve, reject) => {
+                const fileReader = new FileReader();
+                
+                fileReader.onload = async function() {
+                    try {
+                        const typedArray = new Uint8Array(this.result);
+                        
+                        // Set PDF.js worker
+                        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+                        
+                        // Load PDF document
+                        const pdf = await pdfjsLib.getDocument({
+                            data: typedArray,
+                            cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+                            cMapPacked: true
+                        }).promise;
+                        
+                        console.log(`PDF loaded: ${pdf.numPages} pages`);
+                        let fullText = '';
+                        
+                        // Extract text from each page
+                        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                            try {
+                                const page = await pdf.getPage(pageNum);
+                                const textContent = await page.getTextContent();
+                                
+                                // Combine text items with proper spacing
+                                const pageText = textContent.items
+                                    .map(item => item.str)
+                                    .join(' ')
+                                    .replace(/\s+/g, ' ') // Normalize whitespace
+                                    .trim();
+                                
+                                if (pageText) {
+                                    fullText += `\n\n--- Page ${pageNum} ---\n${pageText}`;
+                                }
+                                
+                                console.log(`Page ${pageNum}: ${pageText.length} characters extracted`);
+                            } catch (pageError) {
+                                console.error(`Error processing page ${pageNum}:`, pageError);
+                                fullText += `\n\n--- Page ${pageNum} ---\n[Error extracting text from this page]`;
+                            }
+                        }
+                        
+                        if (!fullText.trim()) {
+                            throw new Error('No text content found in PDF. This might be an image-based PDF.');
+                        }
+                        
+                        resolve(fullText.trim());
+                        
+                    } catch (error) {
+                        console.error('PDF processing error:', error);
+                        reject(new Error(`Failed to process PDF: ${error.message}`));
+                    }
+                };
+                
+                fileReader.onerror = () => {
+                    reject(new Error('Failed to read PDF file'));
+                };
+                
+                fileReader.readAsArrayBuffer(file);
+            });
+        }
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            // Initialize PDF.js
+            if (typeof pdfjsLib !== 'undefined') {
+                pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+                console.log('PDF.js initialized successfully, version:', pdfjsLib.version);
+            } else {
+                console.error('PDF.js failed to load');
+            }
+        });
+        
+        console.log('AI Meeting Assistant initialized with enhanced question processing');
+        console.log('Please enter a Google Meet link to get started');
+    </script>
 </body>
 </html>
