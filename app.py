@@ -1060,7 +1060,7 @@ async def ask_question_stream(request: AskRequest):
 If the context doesn't contain enough information to answer the question, say so clearly- but still answer the question in the way it makes sense. 
 Focus on being helpful and provide actionable insights when possible. Stick to the document context and do not make up information.
 Always cite which document or source your information comes from when possible.
-End with a section: '💡 You might also ask:' listing 2–4 short follow-up questions a customer might be interested in. Format clearly. Answer in detail.
+End with a section: '💡 You might also ask:' listing 2–4 short follow-up questions a customer might be interested in. Format clearly.
 """
         messages = [
             {"role": "system", "content": system_prompt},
