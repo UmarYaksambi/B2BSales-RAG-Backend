@@ -11,22 +11,36 @@
         :root {
             --primary: #6366f1;
             --primary-light: #8b5cf6;
+            --primary-dark: #4f46e5;
             --secondary: #10b981;
+            --secondary-light: #34d399;
             --danger: #ef4444;
-            --golden: #f59e0b;
-            --golden-light: #fbbf24;
-            --gray: #64748b;
-            --gray-light: #f1f5f9;
-            --gray-dark: #334155;
+            --danger-light: #f87171;
+            --warning: #f59e0b;
+            --warning-light: #fbbf24;
+            --info: #3b82f6;
+            --gray-50: #f8fafc;
+            --gray-100: #f1f5f9;
+            --gray-200: #e2e8f0;
+            --gray-300: #cbd5e1;
+            --gray-400: #94a3b8;
+            --gray-500: #64748b;
+            --gray-600: #475569;
+            --gray-700: #334155;
+            --gray-800: #1e293b;
+            --gray-900: #0f172a;
             --white: #ffffff;
-            --black: #0f172a;
-            --bg: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
-            --card-bg: rgba(255, 255, 255, 0.95);
-            --text: #1e293b;
-            --text-light: #64748b;
-            --border: rgba(226, 232, 240, 0.8);
-            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
-            --golden-gradient: linear-gradient(135deg, rgba(245, 158, 11, 0.15), rgba(251, 191, 36, 0.25));
+            --black: #000000;
+            --bg-gradient: linear-gradient(135deg, var(--gray-50) 0%, var(--gray-100) 100%);
+            --card-bg: rgba(255, 255, 255, 0.98);
+            --card-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            --card-border: 1px solid rgba(226, 232, 240, 0.8);
+            --text-primary: var(--gray-800);
+            --text-secondary: var(--gray-600);
+            --sidebar-width: 280px;
+            --header-height: 80px;
+            --section-radius: 16px;
+            --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
         }
 
         * {
@@ -37,61 +51,30 @@
 
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: var(--bg);
-            color: var(--text);
+            background: var(--bg-gradient);
+            color: var(--text-primary);
             line-height: 1.6;
             min-height: 100vh;
-            overflow: hidden;
-        }
-
-        .container {
             display: grid;
-            grid-template-columns: 1fr 1fr 1fr 0.5fr;
-            grid-template-rows: auto 1fr;
-            gap: 20px;
-            padding: 20px;
-            height: 100vh;
-            width: 100vw;
-            max-width: 100%;
-            overflow: hidden;
+            grid-template-columns: var(--sidebar-width) 1fr;
+            grid-template-rows: var(--header-height) 1fr;
+            grid-template-areas: 
+                "sidebar header"
+                "sidebar main";
         }
 
+        /* Header Styles */
         .header {
-            grid-column: 1 / -1;
+            grid-area: header;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 20px 32px;
+            padding: 0 32px;
             background: var(--card-bg);
-            backdrop-filter: blur(20px);
-            border-radius: 16px;
-            box-shadow: var(--shadow-lg);
-            border: 1px solid var(--border);
-            gap: 20px;
-        }
-
-        .meeting-input {
-            display: flex;
-            gap: 12px;
-            align-items: center;
-            flex: 1;
-            max-width: 500px;
-        }
-
-        .meeting-link-input {
-            flex: 1;
-            padding: 12px 16px;
-            border-radius: 10px;
-            border: 1px solid var(--border);
-            background: var(--white);
-            font-family: inherit;
-            font-size: 14px;
-            outline: none;
-        }
-
-        .meeting-link-input:focus {
-            border-color: var(--primary);
-            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+            backdrop-filter: blur(10px);
+            box-shadow: var(--card-shadow);
+            border-bottom: var(--card-border);
+            z-index: 10;
         }
 
         .logo {
@@ -103,14 +86,39 @@
             color: var(--primary);
         }
 
-        .logo img {
-            height: 32px;
-            width: auto;
+        .logo i {
+            font-size: 24px;
+        }
+
+        .meeting-input {
+            display: flex;
+            gap: 12px;
+            align-items: center;
+            flex: 1;
+            max-width: 500px;
+            margin: 0 20px;
+        }
+
+        .meeting-link-input {
+            flex: 1;
+            padding: 12px 16px;
+            border-radius: 10px;
+            border: 1px solid var(--gray-200);
+            background: var(--white);
+            font-family: inherit;
+            font-size: 14px;
+            outline: none;
+            transition: var(--transition);
+        }
+
+        .meeting-link-input:focus {
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
         }
 
         .controls {
             display: flex;
-            gap: 16px;
+            gap: 12px;
             align-items: center;
         }
 
@@ -122,7 +130,7 @@
             padding: 8px 16px;
             border-radius: 12px;
             font-weight: 500;
-            border: 1px solid var(--border);
+            border: 1px solid var(--gray-200);
         }
 
         .status.inactive {
@@ -139,66 +147,224 @@
 
         .status.connecting {
             background: rgba(59, 130, 246, 0.1);
-            color: #3b82f6;
+            color: var(--info);
             border-color: rgba(59, 130, 246, 0.3);
         }
 
         .btn {
-            padding: 12px 20px;
-            border-radius: 12px;
+            padding: 10px 16px;
+            border-radius: 10px;
             border: none;
             font-size: 14px;
             font-weight: 600;
             cursor: pointer;
-            transition: all 0.3s ease;
+            transition: var(--transition);
             display: inline-flex;
             align-items: center;
             gap: 8px;
+            white-space: nowrap;
         }
 
         .btn-primary {
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
             color: white;
-            box-shadow: var(--shadow-lg);
+            box-shadow: var(--card-shadow);
         }
 
         .btn-primary:hover {
             transform: translateY(-2px);
-            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.2);
+            background: linear-gradient(135deg, var(--primary-dark), var(--primary));
         }
 
         .btn-danger {
             background: linear-gradient(135deg, var(--danger), #dc2626);
             color: white;
-            box-shadow: var(--shadow-lg);
+            box-shadow: var(--card-shadow);
         }
 
         .btn-danger:hover {
             transform: translateY(-2px);
+            background: linear-gradient(135deg, var(--danger-light), var(--danger));
+        }
+
+        .btn-warning {
+            background: linear-gradient(135deg, var(--warning), var(--warning-light));
+            color: white;
+            box-shadow: var(--card-shadow);
+        }
+
+        .btn-warning:hover {
+            transform: translateY(-2px);
+            background: linear-gradient(135deg, var(--warning-light), var(--warning));
         }
 
         .btn:disabled {
-            opacity: 0.5;
+            opacity: 0.6;
             cursor: not-allowed;
             transform: none !important;
+            box-shadow: none !important;
+        }
+
+        /* Sidebar Styles */
+        .sidebar {
+            grid-area: sidebar;
+            background: var(--card-bg);
+            border-right: var(--card-border);
+            padding: 20px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+
+        .sidebar-section {
+            background: var(--gray-50);
+            border-radius: var(--section-radius);
+            padding: 16px;
+            box-shadow: var(--card-shadow);
+        }
+
+        .sidebar-title {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 16px;
+            color: var(--primary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .participants-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .participant-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px;
+            border-radius: 8px;
+            transition: var(--transition);
+        }
+
+        .participant-item:hover {
+            background: var(--gray-100);
+        }
+
+        .participant-avatar {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: var(--primary);
+            color: white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 600;
+        }
+
+        .participant-details {
+            flex: 1;
+        }
+
+        .participant-name {
+            font-weight: 600;
+            font-size: 14px;
+        }
+
+        .participant-sentiment {
+            font-size: 12px;
+            color: var(--gray-500);
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .sentiment-positive {
+            color: var(--secondary);
+        }
+
+        .sentiment-negative {
+            color: var(--danger);
+        }
+
+        .sentiment-neutral {
+            color: var(--gray-500);
+        }
+
+        .action-items {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .action-item {
+            padding: 10px 12px;
+            background: var(--gray-100);
+            border-radius: 8px;
+            font-size: 14px;
+            position: relative;
+            padding-left: 24px;
+        }
+
+        .action-item::before {
+            content: '';
+            position: absolute;
+            left: 12px;
+            top: 16px;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--primary);
+        }
+
+        .meeting-summary {
+            font-size: 14px;
+            line-height: 1.6;
+            color: var(--gray-700);
+        }
+
+        .download-report {
+            width: 100%;
+            margin-top: 16px;
+        }
+
+        /* Main Content Styles */
+        .main-content {
+            grid-area: main;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            grid-template-rows: auto 1fr 1fr;
+            grid-template-areas: 
+                "transcript context"
+                "transcript manual-qa"
+                "auto-qa manual-qa";
+            gap: 16px;
+            padding: 20px;
+            overflow: hidden;
         }
 
         .section {
             background: var(--card-bg);
-            backdrop-filter: blur(20px);
-            border-radius: 16px;
-            box-shadow: var(--shadow-lg);
-            border: 1px solid var(--border);
+            border-radius: var(--section-radius);
+            box-shadow: var(--card-shadow);
+            border: var(--card-border);
             display: flex;
             flex-direction: column;
             overflow: hidden;
         }
 
         .section-header {
-            padding: 20px 24px;
-            border-bottom: 1px solid var(--border);
+            padding: 16px 20px;
+            border-bottom: var(--card-border);
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
             color: white;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
         }
 
         .section-title {
@@ -211,7 +377,7 @@
 
         .section-content {
             flex: 1;
-            padding: 20px;
+            padding: 16px;
             overflow-y: auto;
             scrollbar-width: thin;
             scrollbar-color: var(--primary) transparent;
@@ -230,11 +396,16 @@
             border-radius: 10px;
         }
 
-        /* Transcript Styles */
+        /* Transcript Section */
+        .transcript-section {
+            grid-area: transcript;
+        }
+
         .transcript-container {
             display: flex;
             flex-direction: column;
             gap: 12px;
+            height: 100%;
         }
 
         .message {
@@ -243,13 +414,15 @@
             gap: 8px;
             padding: 16px;
             border-radius: 12px;
-            background: linear-gradient(135deg, var(--white), var(--gray-light));
-            border: 1px solid var(--border);
-            transition: all 0.3s ease;
+            background: var(--white);
+            border: 1px solid var(--gray-200);
+            transition: var(--transition);
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
         }
 
         .message:hover {
             transform: translateX(4px);
+            border-color: var(--primary-light);
         }
 
         .message-header {
@@ -269,96 +442,153 @@
             font-weight: bold;
             font-size: 14px;
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            flex-shrink: 0;
         }
 
         .speaker-name {
             font-weight: 600;
             color: var(--primary);
-            font-size: 15px;
+            font-size: 14px;
         }
 
         .message-time {
             font-size: 12px;
-            color: var(--gray);
+            color: var(--gray-500);
             margin-left: auto;
         }
 
         .message-text {
             font-size: 14px;
             line-height: 1.5;
+            color: var(--gray-700);
         }
 
-        /* Context Styles */
+        /* Context Section */
+        .context-section {
+            grid-area: context;
+        }
+
         .context-window {
             padding: 16px;
             background: rgba(99, 102, 241, 0.05);
             border-radius: 12px;
             border: 1px solid rgba(99, 102, 241, 0.2);
-            margin-bottom: 20px;
+            margin-bottom: 16px;
             font-size: 14px;
+            line-height: 1.6;
         }
 
         .context-title {
             font-weight: 600;
             margin-bottom: 8px;
             color: var(--primary);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .pdf-upload {
+            margin-bottom: 16px;
+            padding: 20px;
+            border: 2px dashed var(--gray-300);
+            border-radius: 12px;
+            text-align: center;
+            cursor: pointer;
+            transition: var(--transition);
+            background: var(--gray-50);
+        }
+
+        .pdf-upload:hover {
+            border-color: var(--primary);
+            background: rgba(99, 102, 241, 0.05);
+        }
+
+        .pdf-upload i {
+            font-size: 24px;
+            color: var(--primary);
+            margin-bottom: 8px;
+        }
+
+        .pdf-upload input {
+            display: none;
+        }
+
+        .pdf-status {
+            font-size: 12px;
+            color: var(--gray-500);
+            margin-top: 8px;
+            padding: 8px;
+            border-radius: 8px;
+            background: var(--gray-100);
+        }
+
+        .pdf-status.processing {
+            background: rgba(59, 130, 246, 0.1);
+            color: var(--info);
+        }
+
+        .pdf-status.success {
+            background: rgba(16, 185, 129, 0.1);
+            color: var(--secondary);
+        }
+
+        .pdf-status.error {
+            background: rgba(239, 68, 68, 0.1);
+            color: var(--danger);
         }
 
         .suggested-questions {
-            margin-top: 20px;
+            margin-top: 16px;
         }
 
         .questions-title {
             font-weight: 600;
-            margin-bottom: 16px;
-            color: var(--text);
+            margin-bottom: 12px;
+            color: var(--gray-700);
             font-size: 15px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
         }
 
         .question-item {
             padding: 12px 16px;
             margin-bottom: 8px;
             border-radius: 10px;
-            background: linear-gradient(135deg, var(--white), var(--gray-light));
-            border: 1px solid var(--border);
+            background: var(--white);
+            border: 1px solid var(--gray-200);
             cursor: pointer;
-            transition: all 0.3s ease;
+            transition: var(--transition);
             font-size: 14px;
+            line-height: 1.4;
         }
 
         .question-item:hover {
             background: linear-gradient(135deg, var(--primary-light), var(--primary));
             color: white;
             transform: translateY(-2px);
+            border-color: var(--primary);
         }
 
         .golden-question {
-            background: var(--golden-gradient);
-            border: 1px solid rgba(245, 158, 11, 0.4);
-            position: relative;
-            overflow: hidden;
-            border-left: 4px solid var(--golden);
-        }
-
-        .golden-question::before {
-            content: '🌟 Golden Question';
-            position: absolute;
-            top: 0;
-            right: 0;
-            background: var(--golden);
+            background: linear-gradient(135deg, var(--warning-light), var(--warning));
             color: white;
-            font-size: 10px;
-            padding: 2px 8px;
-            border-bottom-left-radius: 8px;
-            font-weight: bold;
+            border-color: var(--warning);
         }
 
         .golden-question:hover {
-            background: linear-gradient(135deg, var(--golden), var(--golden-light));
-            color: white;
+            background: linear-gradient(135deg, var(--warning), var(--warning-light));
         }
 
-        /* Q&A Chat Styles */
+        /* Q&A Sections */
+        .manual-qa-section {
+            grid-area: manual-qa;
+        }
+
+        .auto-qa-section {
+            grid-area: auto-qa;
+        }
+
         .chat-container {
             display: flex;
             flex-direction: column;
@@ -368,16 +598,19 @@
         .chat-messages {
             flex: 1;
             overflow-y: auto;
-            padding-bottom: 16px;
+            padding: 16px;
             display: flex;
             flex-direction: column;
+            gap: 12px;
         }
 
         .chat-message {
-            margin-bottom: 16px;
+            max-width: 85%;
             padding: 12px 16px;
             border-radius: 12px;
-            max-width: 90%;
+            font-size: 14px;
+            line-height: 1.5;
+            position: relative;
             animation: fadeIn 0.3s ease;
         }
 
@@ -394,8 +627,8 @@
         }
 
         .chat-answer {
-            background: var(--gray-light);
-            color: var(--text);
+            background: var(--gray-100);
+            color: var(--gray-800);
             align-self: flex-start;
             border-bottom-left-radius: 4px;
             white-space: pre-line;
@@ -404,19 +637,21 @@
         .chat-input-container {
             display: flex;
             gap: 12px;
-            padding-top: 16px;
-            border-top: 1px solid var(--border);
+            padding: 16px;
+            border-top: var(--card-border);
+            background: var(--gray-50);
         }
 
         .chat-input {
             flex: 1;
             padding: 12px 16px;
-            border-radius: 12px;
-            border: 1px solid var(--border);
+            border-radius: 10px;
+            border: 1px solid var(--gray-200);
             background: var(--white);
             font-family: inherit;
             font-size: 14px;
             outline: none;
+            transition: var(--transition);
         }
 
         .chat-input:focus {
@@ -428,15 +663,20 @@
             background: linear-gradient(135deg, var(--primary), var(--primary-light));
             color: white;
             border: none;
-            padding: 12px 16px;
-            border-radius: 12px;
+            width: 44px;
+            height: 44px;
+            border-radius: 10px;
             cursor: pointer;
             font-size: 16px;
-            transition: all 0.3s ease;
+            transition: var(--transition);
+            display: flex;
+            align-items: center;
+            justify-content: center;
         }
 
         .chat-send:hover {
             transform: translateY(-2px);
+            background: linear-gradient(135deg, var(--primary-dark), var(--primary));
         }
 
         .loading {
@@ -458,65 +698,28 @@
             display: flex;
             align-items: center;
             gap: 8px;
-            color: var(--gray);
+            color: var(--gray-500);
             font-style: italic;
         }
 
-        .pdf-upload {
-            margin-bottom: 20px;
-            padding: 16px;
-            border: 2px dashed var(--border);
-            border-radius: 12px;
-            text-align: center;
-            cursor: pointer;
-            transition: all 0.3s ease;
-        }
-
-        .pdf-upload:hover {
-            border-color: var(--primary);
-            background: rgba(99, 102, 241, 0.05);
-        }
-
-        .pdf-upload input {
-            display: none;
-        }
-
-        .pdf-status {
-            font-size: 12px;
-            color: var(--gray);
-            margin-top: 8px;
-            padding: 8px;
-            border-radius: 8px;
-            background: var(--gray-light);
-        }
-
-        .pdf-status.processing {
-            background: rgba(59, 130, 246, 0.1);
-            color: #3b82f6;
-        }
-
-        .pdf-status.success {
-            background: rgba(16, 185, 129, 0.1);
-            color: var(--secondary);
-        }
-
-        .pdf-status.error {
-            background: rgba(239, 68, 68, 0.1);
-            color: var(--danger);
+        .followup-questions {
+            margin-top: 16px;
+            padding-top: 16px;
+            border-top: 1px dashed var(--gray-200);
         }
 
         /* Structured Answer Styles */
         .structured-answer {
             background: var(--white);
             border-radius: 12px;
-            padding: 20px;
+            padding: 16px;
             margin: 10px 0;
-            box-shadow: var(--shadow-lg);
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
             border-left: 4px solid var(--primary);
         }
 
         .answer-section {
-            margin-bottom: 16px;
+            margin-bottom: 12px;
         }
 
         .answer-section:last-child {
@@ -527,295 +730,206 @@
             color: var(--primary);
             font-weight: 600;
             margin-bottom: 8px;
-            font-size: 16px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
+            font-size: 15px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
         }
 
         .answer-section p {
             line-height: 1.6;
-            color: var(--text);
-        }
-
-        /* Auto Q&A Section */
-        .auto-qa-container {
-            display: grid;
-            grid-template-rows: 60% 40%;
-            height: 100%;
-            gap: 16px;
-        }
-
-        .auto-qa-top {
-            overflow-y: auto;
-            border-bottom: 1px solid var(--border);
-            padding-bottom: 16px;
-        }
-
-        .auto-qa-bottom {
-            overflow-y: auto;
-            padding-top: 16px;
-        }
-
-        /* Follow-up Questions */
-        .followup-container {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            margin-top: 12px;
-        }
-
-        .followup-title {
-            font-weight: 600;
-            color: var(--primary);
-            font-size: 14px;
-            margin-bottom: 8px;
-        }
-
-        /* Insights Sidebar */
-        .sidebar {
-            grid-column: 4;
-            grid-row: 2;
-            background: rgba(255, 255, 255, 0.8);
-            backdrop-filter: blur(20px);
-            border-radius: 16px;
-            box-shadow: var(--shadow-lg);
-            border: 1px solid var(--border);
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-            transition: all 0.3s ease;
-            width: 100%;
-        }
-
-        .sidebar-header {
-            padding: 20px 24px;
-            border-bottom: 1px solid var(--border);
-            background: linear-gradient(135deg, var(--primary), var(--primary-light));
-            color: white;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .sidebar-title {
-            font-weight: 600;
-            font-size: 16px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .sidebar-content {
-            flex: 1;
-            padding: 20px;
-            overflow-y: auto;
-        }
-
-        .sidebar-section {
-            margin-bottom: 24px;
-        }
-
-        .sidebar-section-title {
-            font-weight: 600;
-            margin-bottom: 12px;
-            color: var(--primary);
-            font-size: 14px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .participant-item {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin-bottom: 12px;
-            padding: 8px;
-            border-radius: 8px;
-            background: var(--gray-light);
-        }
-
-        .participant-avatar {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%;
-            background: var(--primary);
-            color: white;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: bold;
-        }
-
-        .participant-details {
-            flex: 1;
-        }
-
-        .participant-name {
-            font-weight: 600;
+            color: var(--gray-700);
             font-size: 14px;
         }
 
-        .participant-sentiment {
-            font-size: 12px;
-            color: var(--gray);
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-
-        .sentiment-positive {
-            color: var(--secondary);
-        }
-
-        .sentiment-negative {
-            color: var(--danger);
-        }
-
-        .sentiment-neutral {
-            color: var(--gray);
-        }
-
-        .action-item {
-            padding: 12px;
-            margin-bottom: 8px;
-            background: var(--white);
-            border-radius: 8px;
-            border-left: 3px solid var(--primary);
-            font-size: 14px;
-        }
-
-        .download-btn {
-            background: linear-gradient(135deg, var(--secondary), #059669);
-            color: white;
-            border: none;
-            padding: 12px 16px;
-            border-radius: 8px;
-            cursor: pointer;
-            font-size: 14px;
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            margin-top: 16px;
-            width: 100%;
-            justify-content: center;
-        }
-
-        .download-btn:hover {
-            background: linear-gradient(135deg, #059669, var(--secondary));
-        }
-
-        /* Responsive */
+        /* Responsive Design */
         @media (max-width: 1400px) {
-            .container {
-                grid-template-columns: 1fr 1fr 1fr;
-            }
-            
-            .sidebar {
-                grid-column: 1 / -1;
-                grid-row: auto;
+            .main-content {
+                grid-template-columns: 1fr 1fr;
+                grid-template-rows: auto auto 1fr;
+                grid-template-areas: 
+                    "transcript context"
+                    "transcript manual-qa"
+                    "auto-qa manual-qa";
             }
         }
 
         @media (max-width: 1200px) {
-            .container {
-                grid-template-columns: 1fr 1fr;
+            body {
+                grid-template-columns: 1fr;
+                grid-template-rows: var(--header-height) auto 1fr;
+                grid-template-areas: 
+                    "header"
+                    "sidebar"
+                    "main";
             }
-            
-            .section:nth-child(4),
-            .section:nth-child(5) {
-                grid-column: 1 / -1;
+
+            .sidebar {
+                width: 100%;
+                border-right: none;
+                border-bottom: var(--card-border);
+                flex-direction: row;
+                overflow-x: auto;
+                padding: 16px;
+            }
+
+            .sidebar-section {
+                min-width: 250px;
+            }
+
+            .main-content {
+                grid-template-columns: 1fr;
+                grid-template-rows: auto auto auto auto;
+                grid-template-areas: 
+                    "transcript"
+                    "context"
+                    "manual-qa"
+                    "auto-qa";
             }
         }
 
         @media (max-width: 768px) {
-            .container {
-                grid-template-columns: 1fr;
+            .header {
+                flex-direction: column;
+                height: auto;
                 padding: 16px;
                 gap: 16px;
             }
-            
-            .header {
-                padding: 16px 20px;
-                flex-direction: column;
-                gap: 16px;
-            }
-            
-            .meeting-input {
-                width: 100%;
-                max-width: none;
-            }
-            
-            .controls {
-                width: 100%;
-                justify-content: center;
-            }
-            
+
             .logo {
                 font-size: 18px;
             }
+
+            .meeting-input {
+                width: 100%;
+                max-width: none;
+                margin: 0;
+            }
+
+            .controls {
+                width: 100%;
+                justify-content: center;
+                flex-wrap: wrap;
+            }
+
+            .btn {
+                padding: 8px 12px;
+                font-size: 13px;
+            }
+
+            .sidebar {
+                flex-direction: column;
+            }
+
+            .section-header {
+                padding: 12px 16px;
+            }
+
+            .section-content {
+                padding: 12px;
+            }
         }
 
-        /* New styles for transcript autoscroll */
-        .transcript-container {
-            scroll-behavior: smooth;
-        }
+        @media (max-width: 480px) {
+            :root {
+                --header-height: auto;
+                --sidebar-width: 100%;
+            }
 
-        /* New styles for question stack */
-        .qa-stack {
-            display: flex;
-            flex-direction: column-reverse;
-        }
+            .header {
+                padding: 12px;
+            }
 
-        /* New styles for golden question highlight */
-        .golden-highlight {
-            animation: goldenPulse 2s infinite;
-        }
+            .btn {
+                font-size: 12px;
+                padding: 6px 10px;
+            }
 
-        @keyframes goldenPulse {
-            0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
-            70% { box-shadow: 0 0 0 10px rgba(245, 158, 11, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+            .status {
+                padding: 6px 12px;
+                font-size: 12px;
+            }
+
+            .meeting-link-input {
+                padding: 10px 12px;
+                font-size: 13px;
+            }
         }
     </style>
 </head>
 <body>
-    <div class="container">
-        <!-- Header -->
-        <div class="header">
-            <div class="logo">
-                <img src="logo.jpg" alt="AI Meeting Assistant Logo">
-                <span>AI Meeting Assistant</span>
-            </div>
-            <div class="meeting-input">
-                <input type="text" class="meeting-link-input" id="meetingLinkInput" placeholder="Enter Google Meet link (e.g., https://meet.google.com/abc-def-ghi)">
-                <button class="btn btn-primary" id="extractBtn">
-                    <i class="fas fa-link"></i> Extract ID
-                </button>
-            </div>
-            <div class="controls">
-                <div class="status inactive" id="meetingStatus">
-                    <i class="fas fa-circle"></i>
-                    <span>Not Connected</span>
+    <!-- Sidebar -->
+    <div class="sidebar" id="sidebar">
+        <div class="sidebar-section">
+            <h3 class="sidebar-title"><i class="fas fa-users"></i> Participants</h3>
+            <div class="participants-list" id="participantsList">
+                <div class="participant-item">
+                    <div class="participant-avatar">S</div>
+                    <div class="participant-details">
+                        <div class="participant-name">System</div>
+                        <div class="participant-sentiment sentiment-neutral">
+                            <i class="fas fa-meh"></i>
+                            neutral • Waiting for meeting to start
+                        </div>
+                    </div>
                 </div>
-                <button class="btn btn-primary" id="testApiBtn">
-                    <i class="fas fa-flask"></i> Test API
-                </button>
-                <button class="btn" id="demoBtn" style="background: linear-gradient(135deg, #f59e0b, #fbbf24); color: white;">
-                    <i class="fas fa-play-circle"></i> Demo Mode
-                </button>
-                <button class="btn btn-primary" id="startBtn" disabled>
-                    <i class="fas fa-play"></i> Start Meeting
-                </button>
-                <button class="btn btn-danger" id="stopBtn" disabled>
-                    <i class="fas fa-stop"></i> Stop Meeting
-                </button>
             </div>
         </div>
 
-        <!-- Section 1: Live Transcript -->
-        <div class="section">
+        <div class="sidebar-section">
+            <h3 class="sidebar-title"><i class="fas fa-clipboard-list"></i> Meeting Summary</h3>
+            <div class="meeting-summary" id="meetingSummary">
+                Start a meeting to generate a summary of key points and decisions.
+            </div>
+        </div>
+
+        <div class="sidebar-section">
+            <h3 class="sidebar-title"><i class="fas fa-tasks"></i> Action Items</h3>
+            <div class="action-items" id="actionItems">
+                <div class="action-item">No action items yet</div>
+            </div>
+            <button class="btn btn-primary download-report" id="downloadReportBtn">
+                <i class="fas fa-file-pdf"></i> Download Report
+            </button>
+        </div>
+    </div>
+
+    <!-- Header -->
+    <div class="header">
+        <div class="logo">
+            <i class="fas fa-robot"></i>
+            <span>AI Meeting Assistant</span>
+        </div>
+        <div class="meeting-input">
+            <input type="text" class="meeting-link-input" id="meetingLinkInput" placeholder="Enter Google Meet link (e.g., https://meet.google.com/abc-def-ghi)">
+            <button class="btn btn-primary" id="extractBtn">
+                <i class="fas fa-link"></i> Extract ID
+            </button>
+        </div>
+        <div class="controls">
+            <div class="status inactive" id="meetingStatus">
+                <i class="fas fa-circle"></i>
+                <span>Not Connected</span>
+            </div>
+            <button class="btn btn-primary" id="testApiBtn">
+                <i class="fas fa-flask"></i> Test API
+            </button>
+            <button class="btn btn-warning" id="demoBtn">
+                <i class="fas fa-play-circle"></i> Demo Mode
+            </button>
+            <button class="btn btn-primary" id="startBtn" disabled>
+                <i class="fas fa-play"></i> Start
+            </button>
+            <button class="btn btn-danger" id="stopBtn" disabled>
+                <i class="fas fa-stop"></i> Stop
+            </button>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <div class="main-content">
+        <!-- Transcript Section -->
+        <div class="section transcript-section">
             <div class="section-header">
                 <div class="section-title">
                     <i class="fas fa-comments"></i> Live Transcript
@@ -835,8 +949,8 @@
             </div>
         </div>
 
-        <!-- Section 2: Context & Questions -->
-        <div class="section">
+        <!-- Context Section -->
+        <div class="section context-section">
             <div class="section-header">
                 <div class="section-title">
                     <i class="fas fa-brain"></i> Context & Questions
@@ -845,21 +959,21 @@
             <div class="section-content">
                 <!-- PDF Upload -->
                 <div class="pdf-upload" onclick="document.getElementById('pdfInput').click()">
-                    <i class="fas fa-file-pdf" style="font-size: 24px; color: var(--primary); margin-bottom: 8px;"></i>
-                    <div>Upload PDFs for Enhanced Q&A</div>
+                    <i class="fas fa-file-pdf"></i>
+                    <div>Upload Kore.ai PDFs for Enhanced Q&A</div>
                     <div class="pdf-status" id="pdfStatus">No PDFs uploaded</div>
                     <input type="file" id="pdfInput" accept=".pdf" multiple>
                 </div>
 
                 <!-- Context Window -->
                 <div class="context-window">
-                    <div class="context-title">Current Context</div>
+                    <div class="context-title"><i class="fas fa-lightbulb"></i> Current Context</div>
                     <div id="contextContent">No meeting context available yet. Start a meeting to generate context.</div>
                 </div>
 
                 <!-- Suggested Questions -->
                 <div class="suggested-questions">
-                    <div class="questions-title">💡 Suggested Questions</div>
+                    <div class="questions-title"><i class="fas fa-bolt"></i> Suggested Questions</div>
                     <div id="suggestedQuestions">
                         <div class="question-item">Start a meeting to generate smart questions...</div>
                     </div>
@@ -867,18 +981,18 @@
             </div>
         </div>
 
-        <!-- Section 3: Manual Q&A Chat -->
-        <div class="section">
+        <!-- Manual Q&A Section -->
+        <div class="section manual-qa-section">
             <div class="section-header">
                 <div class="section-title">
-                    <i class="fas fa-comments"></i> Manual Q&A Chat
+                    <i class="fas fa-comment-dots"></i> Manual Q&A Chat
                 </div>
             </div>
             <div class="section-content">
                 <div class="chat-container">
-                    <div class="chat-messages qa-stack" id="manualChatMessages">
+                    <div class="chat-messages" id="manualChatMessages">
                         <div class="chat-message chat-answer">
-                            <div>💬 Ask me anything about the meeting or uploaded documents!</div>
+                            <div>💬 Ask me anything about the meeting or Kore.ai! I'll search PDFs first, then use my knowledge.</div>
                         </div>
                     </div>
                     <div class="chat-input-container">
@@ -891,74 +1005,28 @@
             </div>
         </div>
 
-        <!-- Section 4: Auto-Detected Q&A -->
-        <div class="section">
+        <!-- Auto Q&A Section -->
+        <div class="section auto-qa-section">
             <div class="section-header">
                 <div class="section-title">
                     <i class="fas fa-magic"></i> Auto-Detected Q&A
                 </div>
             </div>
             <div class="section-content">
-                <div class="auto-qa-container">
-                    <div class="auto-qa-top qa-stack" id="autoQaTop">
+                <div class="chat-container">
+                    <div class="chat-messages" id="autoQaTop">
                         <div class="chat-message chat-answer">
-                            <div>🤖 Questions detected from the meeting will appear here with answers!</div>
+                            <div>🤖 Questions detected from the meeting transcript will appear here with automatic answers!</div>
                         </div>
                     </div>
-                    <div class="auto-qa-bottom">
-                        <div class="questions-title">🔍 Follow-up Questions</div>
-                        <div class="followup-container" id="followupQuestions">
-                            <div class="question-item">Ask a question to see follow-ups...</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Sidebar: Meeting Insights -->
-        <div class="sidebar" id="sidebar">
-            <div class="sidebar-header">
-                <div class="sidebar-title">
-                    <i class="fas fa-chart-pie"></i> Meeting Insights
-                </div>
-            </div>
-            <div class="sidebar-content">
-                <div class="sidebar-section">
-                    <div class="sidebar-section-title">
-                        <i class="fas fa-users"></i> Participants
-                    </div>
-                    <div id="participantsList">
-                        <div class="participant-item">
-                            <div class="participant-avatar">?</div>
-                            <div class="participant-details">
-                                <div class="participant-name">Start meeting to see participants</div>
-                                <div class="participant-sentiment">Sentiment: unknown</div>
-                            </div>
+                    
+                    <div class="followup-questions">
+                        <div class="questions-title"><i class="fas fa-arrow-right"></i> Follow-up Questions</div>
+                        <div id="followupQuestions">
+                            <div class="question-item">Ask a question first to generate follow-ups</div>
                         </div>
                     </div>
                 </div>
-
-                <div class="sidebar-section">
-                    <div class="sidebar-section-title">
-                        <i class="fas fa-chart-line"></i> Meeting Summary
-                    </div>
-                    <div id="meetingSummary">
-                        No meeting summary available yet. Start a meeting to generate insights.
-                    </div>
-                </div>
-
-                <div class="sidebar-section">
-                    <div class="sidebar-section-title">
-                        <i class="fas fa-tasks"></i> Action Items
-                    </div>
-                    <div id="actionItems">
-                        <div class="action-item">No action items identified yet</div>
-                    </div>
-                </div>
-
-                <button class="download-btn" id="downloadReportBtn">
-                    <i class="fas fa-file-pdf"></i> Download Meeting Report
-                </button>
             </div>
         </div>
     </div>
