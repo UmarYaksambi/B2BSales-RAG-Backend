@@ -1,6 +1,6 @@
 // Configuration
 const CONFIG = {
-    VEXA_API_KEY: 'DsP7uo5cbu7u3dWwdu3XJgh8qIGv9ztdqhvBXktw',
+    VEXA_API_KEY: '22eQLuhB464BmSRRD3NDc9wnjwg9IRrAiWVxmVSW',
     GROQ_API_KEY: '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',
     VEXA_BASE_URL: 'https://gateway.dev.vexa.ai',
     FASTAPI_URL: 'http://localhost:8000',
@@ -237,7 +237,7 @@ async function startMeeting() {
             body: JSON.stringify({
                 platform: CONFIG.MEETING_PLATFORM,
                 native_meeting_id: CONFIG.MEETING_ID,
-                bot_name: 'AI Assistant'
+                bot_name: 'SpikedAI Bot'
             })
         });
 

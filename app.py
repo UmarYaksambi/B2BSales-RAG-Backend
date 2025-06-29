@@ -678,83 +678,18 @@ async def ask_question(request: AskRequest):
         document_context = "\n\n".join(relevant_chunks)
         full_context = f"Meeting Context:\n{context}\n\nDocument Context:\n{document_context}"
         
-        # Enhanced system prompt for detailed answers
-        system_prompt = """You are a sales expert assistant. Provide detailed, comprehensive answers to questions. 
-Your response should include:
-1. A detailed answer to the question
-2. If the question involves HealthAssist, include a MEDDPICC breakdown
-3. Always include a BANT analysis at the end
-
-Structure your response clearly with appropriate headings."""
-        
         messages = [{
             "role": "system",
-            "content": system_prompt
+            "content": "You are a helpful assistant. Answer questions based on the provided context. Be concise and accurate."
         }, {
             "role": "user",
             "content": f"Context:\n{full_context}\n\nQuestion: {question}"
         }]
         
-        # Get the initial answer
-        base_answer = await query_groq(messages=messages)
-        
-        # Check if HealthAssist is mentioned and needs MEDDPICC
-        needs_meddpicc = "healthassist" in question.lower()
-        
-        # Construct the enhanced answer
-        enhanced_answer = f"""### Detailed Answer:\n{base_answer}\n\n"""
-        
-        if needs_meddpicc:
-            meddpicc_prompt = f"""Based on the context below, provide a MEDDPICC breakdown for HealthAssist:
-            
-Context: {document_context}
-
-Format as:
-- Metrics: 
-- Economic Buyer: 
-- Decision Criteria: 
-- Decision Process: 
-- Paper Process: 
-- Identify Pain: 
-- Champion: 
-- Competition:"""
-            
-            meddpicc_messages = [{
-                "role": "system",
-                "content": "You are a sales expert specializing in MEDDPICC qualification."
-            }, {
-                "role": "user",
-                "content": meddpicc_prompt
-            }]
-            
-            meddpicc_response = await query_groq(messages=meddpicc_messages)
-            enhanced_answer += f"""### MEDDPICC Breakdown for HealthAssist:\n{meddpicc_response}\n\n"""
-        
-        # Add BANT analysis
-        bant_prompt = f"""Provide a BANT analysis for this question:
-Question: {question}
-
-Context: {document_context}
-
-Format as:
-- Budget: 
-- Authority: 
-- Need: 
-- Timing:"""
-        
-        bant_messages = [{
-            "role": "system",
-            "content": "You are a sales expert specializing in BANT qualification."
-        }, {
-            "role": "user",
-            "content": bant_prompt
-        }]
-        
-        bant_response = await query_groq(messages=bant_messages)
-        enhanced_answer += f"""### BANT Analysis:\nBANT is a Sales qualification process that ensures your Sales team – SDRs, AEs, and leadership – are all speaking the same language. It forces the team to evaluate prospects following a defined criteria:\n{bant_response}"""
+        answer = await query_groq(messages=messages)
         
         return AskResponse(
-            answer=enhanced_answer,
+            answer=answer,
             question=question,
             chunks_used=len(relevant_chunks),
             sources=list(sources)
