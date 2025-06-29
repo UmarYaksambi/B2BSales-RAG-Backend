@@ -903,61 +903,58 @@ async def clear_all_data():
         logger.error(f"Error clearing data: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to clear data: {str(e)}")
 
-
-
-
 @app.post("/generate_report")
 async def generate_report(report_data: dict):
     try:
         pdf = FPDF()
         pdf.add_page()
         pdf.set_font("Arial", 'B', 16)
-        pdf.cell(200, 10, txt=report_data.get('title', 'Meeting Summary Report'), ln=1, align='C')
+        pdf.cell(200, 10, text=report_data.get('title', 'Meeting Summary Report'), ln=1, align='C')
         
         pdf.set_font("Arial", size=12)
-        pdf.cell(200, 10, txt=f"Date: {report_data.get('date', '')}", ln=1)
+        pdf.cell(200, 10, text=f"Date: {report_data.get('date', '')}", ln=1)
         pdf.ln(10)
 
         # Participants
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Participants", ln=1)
+        pdf.cell(200, 10, text="Participants", ln=1)
         pdf.set_font("Arial", size=12)
         for p in report_data.get("participants", []):
             name = p.get("name", "Unknown")
             sentiment = p.get("sentiment", "neutral")
             expectation = p.get("expectation", "Not specified")
-            pdf.multi_cell(0, 10, txt=f"• {name} ({sentiment}): {expectation}")
+            pdf.multi_cell(0, 10, text=f"• {name} ({sentiment}): {expectation}")
         pdf.ln(5)
 
         # Summary
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Meeting Summary", ln=1)
+        pdf.cell(200, 10, text="Meeting Summary", ln=1)
         pdf.set_font("Arial", size=12)
-        pdf.multi_cell(0, 10, txt=report_data.get("summary", "No summary available"))
+        pdf.multi_cell(0, 10, text=report_data.get("summary", "No summary available"))
         pdf.ln(5)
 
         # Action Items
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Action Items", ln=1)
+        pdf.cell(200, 10, text="Action Items", ln=1)
         pdf.set_font("Arial", size=12)
         for item in report_data.get("actionItems", []):
-            pdf.multi_cell(0, 10, txt=f"• {item}")
+            pdf.multi_cell(0, 10, text=f"• {item}")
         pdf.ln(5)
 
         # Q&A
         pdf.set_font("Arial", 'B', 14)
-        pdf.cell(200, 10, txt="Questions & Answers", ln=1)
+        pdf.cell(200, 10, text="Questions & Answers", ln=1)
         pdf.set_font("Arial", size=12)
         for item in report_data.get("qa", []):
             if item.get("type") == "question":
                 pdf.set_font("Arial", 'B', 12)
-                pdf.multi_cell(0, 10, txt=f"Q: {item.get('text', '')}")
+                pdf.multi_cell(0, 10, text=f"Q: {item.get('text', '')}")
             else:
                 pdf.set_font("Arial", size=12)
-                pdf.multi_cell(0, 10, txt=f"A: {item.get('text', '')}")
+                pdf.multi_cell(0, 10, text=f"A: {item.get('text', '')}")
             pdf.ln(2)
 
-        pdf_bytes = pdf.output(dest='S').encode('latin1')  # Required by FPDF
+        pdf_bytes = pdf.output(dest='S')  # Required by FPDF
 
         return StreamingResponse(
             io.BytesIO(pdf_bytes),
