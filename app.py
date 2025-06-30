@@ -12,6 +12,8 @@ import pickle
 from fpdf import FPDF
 import io
 import tempfile
+import re
+import difflib
 
 from PIL import Image
 from pdf2image import convert_from_path
@@ -72,7 +74,7 @@ if not GROQ_API_KEY:
 logger.info(f"GROQ_API_KEY starts with: {GROQ_API_KEY[:6] if GROQ_API_KEY else 'NOT SET'}")
 
 tokenizer = tiktoken.get_encoding("cl100k_base")
-faiss_index: Optional[faiss.IndexFlatIP] = None
+faiss_index: Optional[faiss.Index] = None
 chunks: List[str] = []
 metadata: List[dict] = []
 embedding_tokenizer = None
@@ -234,6 +236,32 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+# --- At the top, after logger setup ---
+QUESTION_BANK_DIR = Path("Question_Bank")
+QUESTION_BANK_PDF = QUESTION_BANK_DIR / "question_bank.pdf"
+
+def extract_questions_from_pdf(pdf_path: Path) -> list:
+    """Extracts lines/questions from a PDF file."""
+    import fitz  # PyMuPDF
+    questions = []
+    try:
+        if not pdf_path.exists():
+            logger.warning(f"Question bank PDF not found at {pdf_path}. No golden questions loaded.")
+            return []
+        doc = fitz.open(str(pdf_path))
+        for page in doc:
+            text = page.get_textpage().extractText()
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            questions.extend(lines)
+        doc.close()
+    except Exception as e:
+        logger.error(f"Failed to extract questions from PDF: {e}")
+    return questions
+
+# --- At startup ---
+QUESTION_BANK = extract_questions_from_pdf(QUESTION_BANK_PDF)
+logger.info(f"Loaded {len(QUESTION_BANK)} questions from {QUESTION_BANK_PDF}")
+
 # ... (Pydantic Models remain the same) ...
 
 class AskRequest(BaseModel):
@@ -249,6 +277,7 @@ class AskResponse(BaseModel):
     answer: str
     question: str
     sources: List[str]
+    follow_up_questions: List[str] = Field(default_factory=list)
 
 # --- Text Extraction and Processing ---
 
@@ -290,9 +319,9 @@ def extract_text_from_file(file_path: Path) -> str:
             prs = Presentation(str(file_path))
             for slide in prs.slides:
                 slide_text = [
-                    shape.text_frame.text
+                    shape.text_frame.text # type: ignore
                     for shape in slide.shapes
-                    if hasattr(shape, "text_frame") and shape.text_frame is not None and hasattr(shape.text_frame, "text") and shape.text_frame.text and shape.text_frame.text.strip()
+                    if hasattr(shape, "text_frame") and shape.text_frame is not None and hasattr(shape.text_frame, "text") and shape.text_frame.text and shape.text_frame.text.strip() # type: ignore
                 ]
                 if slide_text: text += "\n".join(slide_text) + "\n"
         else:
@@ -323,154 +352,253 @@ async def query_groq(messages: List[dict]) -> str:
         logger.error(f"Groq query failed: {e}")
         raise HTTPException(status_code=502, detail="Failed to get response from language model.")
 
+def find_golden_questions(followups: list, question_bank: list, threshold: float = 0.85) -> tuple[list, list]:
+    """Returns (golden_questions, other_questions) based on similarity to the question bank."""
+    golden, others = [], []
+    for fq in followups:
+        # Use difflib for fuzzy matching
+        matches = difflib.get_close_matches(fq, question_bank, n=1, cutoff=threshold)
+        if matches or fq in question_bank:
+            golden.append(fq)
+        else:
+            others.append(fq)
+    return golden, others
+
 # --- API Endpoints ---
 @app.get("/", summary="Health Check")
 def read_root():
     """A simple endpoint to confirm the API is running."""
     return {"status": "Sales Assistant API is online and running."}
 
+@app.post("/refresh", summary="Index any new documents from GCS")
+async def refresh_index():
+    client = get_gcs_client()
+    bucket = client.bucket(GCS_BUCKET_NAME)
+    blobs = bucket.list_blobs(prefix=GCS_DOCS_PREFIX)
+    
+    indexed_files = {meta["filename"] for meta in metadata}
+    new_files = [blob for blob in blobs if not blob.name.endswith("/") and Path(blob.name).name not in indexed_files]
+
+    if not new_files:
+        return {"message": "All GCS documents already indexed."}
+    
+    new_count = 0
+    for blob in new_files:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir) / Path(blob.name).name  # preserves extension
+            blob.download_to_filename(str(temp_path))
+            text = extract_text_from_file(temp_path)
+            text_chunks = chunk_text(text)
+            embeddings = await get_embeddings(text_chunks)
+            start_index = len(chunks)
+            ids = np.arange(start_index, start_index + len(text_chunks)).astype("int64")
+            faiss_index.add_with_ids(embeddings, ids) # type: ignore
+            for i, chunk in enumerate(text_chunks):
+                chunks.append(chunk)
+                metadata.append({"id": start_index + i, "filename": Path(blob.name).name})
+            new_count += 1
+
+    save_vector_db_to_gcs()
+    return {"message": f"Indexed {new_count} new document(s)."}
+
 @app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document")
 async def upload_file(file: UploadFile = File(...)):
-    """Handles document upload, processing, embedding, and indexing."""
-    if not file.filename or Path(file.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="Unsupported file type.")
-    
-    # Check if a document with the same name already exists in the vector store
-    if any(meta['filename'] == file.filename for meta in metadata):
-        raise HTTPException(status_code=409, detail=f"Document '{file.filename}' already exists. Please delete it first if you want to re-upload.")
+    try:
+        filename = file.filename if file.filename is not None else ""
+        sanitized_filename = sanitize_filename(filename)
+        if not sanitized_filename or Path(sanitized_filename).suffix.lower() not in ALLOWED_EXTENSIONS:
+            raise HTTPException(status_code=400, detail="Unsupported or unsafe file type.")
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        file_path = Path(temp_dir) / file.filename
-        try:
+        # Check for duplicates
+        if any(meta['filename'] == sanitized_filename for meta in metadata):
+            raise HTTPException(status_code=409, detail=f"Document '{sanitized_filename}' already exists. Please delete it first if you want to re-upload.")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            file_path = Path(temp_dir) / sanitized_filename
             with open(file_path, "wb") as f:
                 f.write(await file.read())
-            
             logger.info(f"Temporarily saved uploaded file to {file_path}")
 
-            # 1. Extract text
             text = extract_text_from_file(file_path)
-            
-            # 2. Chunk text
             text_chunks = chunk_text(text)
             if not text_chunks:
                 raise HTTPException(status_code=400, detail="Failed to create text chunks from document.")
-            
-            # 3. Get embeddings
+
             new_embeddings = await get_embeddings(text_chunks)
             if new_embeddings.size == 0:
                 raise HTTPException(status_code=500, detail="Failed to generate embeddings.")
 
-            # 4. Update index and metadata
             start_index = len(chunks)
             ids_to_add = np.arange(start_index, start_index + len(text_chunks)).astype('int64')
-            
-            faiss_index.add_with_ids(new_embeddings, ids_to_add)
-            
+            faiss_index.add_with_ids(new_embeddings, ids_to_add) # type: ignore
+
             for i, chunk in enumerate(text_chunks):
                 chunk_id = start_index + i
                 chunks.append(chunk)
-                metadata.append({"id": chunk_id, "filename": file.filename})
+                metadata.append({"id": chunk_id, "filename": sanitized_filename})
 
-            # 5. Persist the new state to GCS
             save_vector_db_to_gcs()
 
-            # 6. Upload the original document to GCS for backup
             client = get_gcs_client()
             bucket = client.bucket(GCS_BUCKET_NAME)
-            blob = bucket.blob(f"{GCS_DOCS_PREFIX}{file.filename}")
+            blob = bucket.blob(f"{GCS_DOCS_PREFIX}{sanitized_filename}")
             blob.upload_from_filename(str(file_path))
             logger.info(f"Uploaded original document to gs://{GCS_BUCKET_NAME}/{blob.name}")
 
             return UploadResponse(
                 message="File uploaded and processed successfully",
-                filename=file.filename,
+                filename=sanitized_filename,
                 chunks_added=len(text_chunks),
                 total_chunks=len(chunks)
             )
-
-        except HTTPException as e:
-            logger.error(f"HTTP exception during upload of {file.filename}: {e.detail}")
-            raise e
-        except Exception as e:
-            logger.error(f"An unexpected error occurred during upload of {file.filename}: {e}", exc_info=True)
-            raise HTTPException(status_code=500, detail="An internal server error occurred.")
+    except HTTPException as e:
+        logger.error(f"HTTP exception during upload: {e.detail}")
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error during upload: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
 @app.post("/ask", response_model=AskResponse, summary="Ask a Question")
 async def ask_question(request: AskRequest):
-    """Searches for relevant context and uses an LLM to answer a question."""
+    """Searches for relevant context and uses an LLM to answer a question, and returns follow-up questions."""
+
     question = request.question.strip()
-    if not question: raise HTTPException(status_code=400, detail="Question cannot be empty.")
-    if faiss_index is None or faiss_index.ntotal == 0: raise HTTPException(status_code=404, detail="No documents uploaded.")
+    if not question:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    if faiss_index is None or faiss_index.ntotal == 0:
+        raise HTTPException(status_code=404, detail="No documents uploaded.")
     
     query_embedding = await get_embeddings([f"query: {question}"])
-    if query_embedding.size == 0: raise HTTPException(status_code=500, detail="Could not generate embedding for the question.")
+    if query_embedding.size == 0:
+        raise HTTPException(status_code=500, detail="Could not generate embedding for the question.")
         
     k = min(TOP_K, faiss_index.ntotal)
-    scores, ids = faiss_index.search(query_embedding, k)
-    
+    distances, labels = faiss_index.search(query_embedding, k)  # type: ignore
+
     relevant_chunks, sources = [], set()
-    for i, chunk_id in enumerate(ids[0]):
-        if chunk_id != -1 and scores[0][i] > 0.3: # Using a score threshold
-             relevant_chunks.append(chunks[chunk_id])
-             sources.add(metadata[chunk_id]["filename"])
+    for i, chunk_id in enumerate(labels[0]):
+        if chunk_id != -1 and distances[0][i] > 0.3:  # Using a score threshold
+            relevant_chunks.append(chunks[chunk_id])
+            sources.add(metadata[chunk_id]["filename"])
 
     if not relevant_chunks:
         answer = "I couldn't find relevant information in the uploaded documents to answer your question."
+        followups = []
     else:
         context = "\n\n".join(relevant_chunks)
         messages = [
-            {"role": "system", "content": "You are a helpful assistant. Answer questions based on the provided context only. Be concise and accurate. If the answer is not in the context, clearly state that."},
+            {"role": "system", "content": """You are a sales expert assistant.
+
+Your responsibilities:
+1. Provide detailed, comprehensive answers to questions.
+2. If the question involves **HealthAssist**, include a **MEDDPICC** breakdown.
+3. Always include a **BANT analysis** at the end of the response.
+4. Also suggest 2–3 relevant follow-up questions that are answerable using the context but not already covered in the answer.
+
+Guidelines:
+- Structure your response clearly using these sections:
+  - ✅ Answer
+  - ✅ MEDDPICC (if applicable)
+  - ✅ BANT
+  - ✅ Follow-up Questions (as a bullet list)
+- ❌ Never hallucinate. If information is missing, say so.
+- If no context is provided, respond accordingly.
+"""            },
             {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}
         ]
-        answer = await query_groq(messages)
 
-    return AskResponse(answer=answer, question=question, sources=list(sources))
+        raw_response = await query_groq(messages)
+
+        # --- Parse follow-up questions ---
+        import re
+        followups = []
+        match = re.search(r"(?i)follow[- ]?up questions[:\-]?\s*(.*)", raw_response, re.DOTALL)
+        if match:
+            lines = match.group(1).strip().splitlines()
+            followups = [line.strip(" -•1234567890.").strip() for line in lines if line.strip()]
+            followups = followups[:3]  # Limit to 3
+
+        # Clean answer by removing follow-up section (optional)
+        clean_answer = re.split(r"(?i)follow[- ]?up questions[:\-]?", raw_response)[0].strip()
+
+        # After extracting followups from the LLM response:
+        golden, others = find_golden_questions(followups, QUESTION_BANK)
+        ordered_followups = golden + [q for q in others if q not in golden]
+
+    return AskResponse(
+        answer=clean_answer,
+        question=question,
+        sources=list(sources),
+        follow_up_questions=ordered_followups
+    )
+
+@app.get("/documents", summary="List all indexed documents and metadata")
+def list_documents():
+    docs = {}
+    for meta in metadata:
+        fname = meta["filename"]
+        docs.setdefault(fname, []).append(meta["id"])
+    return [{"filename": fname, "chunk_ids": ids, "total_chunks": len(ids)} for fname, ids in docs.items()]
 
 @app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings")
 async def delete_document(filename: str):
-    """Removes a document and its associated vectors from the system."""
-    global faiss_index, chunks, metadata
-    
-    if not any(meta['filename'] == filename for meta in metadata):
-        raise HTTPException(status_code=404, detail=f"Document '{filename}' not found.")
+    try:
+        sanitized_filename = sanitize_filename(filename)
+        if not any(meta['filename'] == sanitized_filename for meta in metadata):
+            raise HTTPException(status_code=404, detail=f"Document '{sanitized_filename}' not found.")
 
-    # Identify IDs of chunks to remove
-    ids_to_remove = np.array([meta['id'] for meta in metadata if meta['filename'] == filename], dtype='int64')
-    
-    if ids_to_remove.size > 0 and faiss_index is not None:
-        faiss_index.remove_ids(ids_to_remove)
-        logger.info(f"Removed {ids_to_remove.size} vectors from FAISS index for document '{filename}'.")
+        ids_to_remove = np.array([meta['id'] for meta in metadata if meta['filename'] == sanitized_filename], dtype='int64')
+        if ids_to_remove.size > 0 and faiss_index is not None:
+            faiss_index.remove_ids(ids_to_remove)
+            logger.info(f"Removed {ids_to_remove.size} vectors from FAISS index for document '{sanitized_filename}'.")
 
-    # Rebuild the metadata and chunk lists
-    new_chunks, new_metadata = [], []
-    for i in range(len(chunks)):
-        if metadata[i]['filename'] != filename:
-            new_chunks.append(chunks[i])
-            new_metadata.append(metadata[i])
-    chunks, metadata = new_chunks, new_metadata
-    
-    # Persist the new, smaller state to GCS
+        new_chunks, new_metadata = [], []
+        for i in range(len(chunks)):
+            if metadata[i]['filename'] != sanitized_filename:
+                new_chunks.append(chunks[i])
+                new_metadata.append(metadata[i])
+        chunks[:], metadata[:] = new_chunks, new_metadata
+
+        save_vector_db_to_gcs()
+
+        try:
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
+            bucket.blob(blob_path).delete()
+            logger.info(f"Deleted original document from GCS: {blob_path}")
+        except NotFound:
+            logger.warning(f"Original document not found in GCS for deletion: {blob_path}")
+        except Exception as e:
+            logger.error(f"Failed to delete document from GCS: {e}")
+            raise HTTPException(status_code=500, detail="Failed to delete document from cloud storage.")
+
+        return {"message": f"Document '{sanitized_filename}' and its associated data have been successfully deleted."}
+    except HTTPException as e:
+        logger.error(f"HTTP exception during deletion: {e.detail}")
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error during deletion: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred.")
+
+@app.delete("/reset", summary="Delete all documents and vector DB")
+def delete_all_documents():
+    initialize_index()
     save_vector_db_to_gcs()
 
-    # Delete the original document from GCS
-    try:
-        client = get_gcs_client()
-        bucket = client.bucket(GCS_BUCKET_NAME)
-        blob_path = f"{GCS_DOCS_PREFIX}{filename}"
-        bucket.blob(blob_path).delete()
-        logger.info(f"Deleted original document from GCS: {blob_path}")
-    except NotFound:
-        logger.warning(f"Original document not found in GCS for deletion: {blob_path}")
-    except Exception as e:
-        logger.error(f"Failed to delete document from GCS: {e}")
-        raise HTTPException(status_code=500, detail="Failed to delete document from cloud storage.")
+    client = get_gcs_client()
+    bucket = client.bucket(GCS_BUCKET_NAME)
 
-    return {"message": f"Document '{filename}' and its associated data have been successfully deleted."}
+    deleted = []
+    for blob in bucket.list_blobs(prefix=GCS_DOCS_PREFIX):
+        blob.delete()
+        deleted.append(blob.name)
 
-# --- Main Execution Guard ---
-if __name__ == "__main__":
-    # This block is for local development only and will not run in Cloud Run.
-    import uvicorn
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run("app:app", host="0.0.0.0", port=port, reload=True, log_level="info")
+    return {"message": "All documents and vector DB deleted.", "deleted_files": deleted}
+
+def sanitize_filename(filename: str) -> str:
+    # Remove path traversal and keep only safe characters
+    filename = os.path.basename(filename)
+    filename = re.sub(r'[^a-zA-Z0-9_\-.]', '_', filename)
+    return filename
 
