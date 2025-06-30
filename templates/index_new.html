@@ -783,6 +783,23 @@
                 right: 0;
             }
         }
+
+        .logo {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.logo-img {
+    height: 32px;
+    width: auto;
+}
+
+.logo-text {
+    font-size: 18px;
+    font-weight: bold;
+}
+
     </style>
 </head>
 <body>
@@ -849,9 +866,9 @@
         <!-- Header -->
         <div class="header">
             <div class="logo">
-                <i class="fas fa-robot"></i>
-                <span>AI Meeting Assistant</span>
-            </div>
+    <img src="logo.jpg" alt="Logo" class="logo-img" />
+    <span class="logo-text">AI Meeting Assistant</span>
+</div>  
             <div class="meeting-input">
                 <input type="text" class="meeting-link-input" id="meetingLinkInput" placeholder="Enter Google Meet link (e.g., https://meet.google.com/abc-def-ghi)">
                 <button class="btn btn-primary" id="extractBtn">
