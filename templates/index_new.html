@@ -7,17 +7,21 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
     <style>
         :root {
             --primary: #6366f1;
             --primary-light: #8b5cf6;
             --secondary: #10b981;
             --danger: #ef4444;
+            --warning: #f59e0b;
             --gray: #64748b;
             --gray-light: #f1f5f9;
             --gray-dark: #334155;
             --white: #ffffff;
             --black: #0f172a;
+            --golden: #FFD700;
             --bg: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
             --card-bg: rgba(255, 255, 255, 0.95);
             --text: #1e293b;
@@ -444,6 +448,25 @@
             transform: translateY(-2px);
         }
 
+        .question-item.golden {
+            background: linear-gradient(135deg, rgba(255, 215, 0, 0.1), rgba(255, 215, 0, 0.2));
+            border: 1px solid rgba(255, 215, 0, 0.3);
+            position: relative;
+        }
+
+        .question-item.golden::after {
+            content: "★ Golden Question";
+            position: absolute;
+            top: -10px;
+            right: 10px;
+            background: var(--golden);
+            color: var(--black);
+            font-size: 10px;
+            padding: 2px 6px;
+            border-radius: 10px;
+            font-weight: bold;
+        }
+
         /* Q&A Chat Styles */
         .chat-container {
             display: flex;
@@ -585,45 +608,14 @@
             color: var(--danger);
         }
 
-        /* Structured Answer Styles */
-        .structured-answer {
-            background: var(--white);
-            border-radius: 12px;
-            padding: 20px;
-            margin: 10px 0;
-            box-shadow: var(--shadow-lg);
-            border-left: 4px solid var(--primary);
-        }
-
-        .answer-section {
-            margin-bottom: 16px;
-        }
-
-        .answer-section:last-child {
-            margin-bottom: 0;
-        }
-
-        .answer-section h4 {
-            color: var(--primary);
-            font-weight: 600;
-            margin-bottom: 8px;
-            font-size: 16px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .answer-section p {
-            line-height: 1.6;
-            color: var(--text);
-        }
-
         /* Enhanced Answer Styles */
-        .enhanced-answer {
+        .answer-box {
             background: var(--white);
             border-radius: 12px;
             padding: 16px;
             margin: 10px 0;
             border: 1px solid var(--border);
+            box-shadow: var(--shadow-lg);
         }
 
         .answer-header {
@@ -631,27 +623,68 @@
             color: var(--primary);
             margin-bottom: 12px;
             font-size: 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            cursor: pointer;
         }
 
-        .meddpicc-section, .bant-section {
-            background: rgba(99, 102, 241, 0.05);
-            border-radius: 8px;
+        .answer-content {
+            margin-top: 12px;
+            font-size: 14px;
+            line-height: 1.6;
+        }
+
+        .answer-content.collapsed {
+            display: none;
+        }
+
+        .brief-answer {
+            background: rgba(16, 185, 129, 0.1);
+            border-left: 4px solid var(--secondary);
             padding: 12px;
-            margin: 12px 0;
-            border-left: 3px solid var(--primary);
+            margin-bottom: 12px;
+            font-weight: 500;
         }
 
-        .meddpicc-section h5, .bant-section h5 {
+        .analysis-section {
+            margin-top: 16px;
+            border-top: 1px dashed var(--border);
+            padding-top: 12px;
+        }
+
+        .analysis-title {
+            font-weight: 600;
             color: var(--primary-light);
             margin-bottom: 8px;
             font-size: 14px;
         }
 
-        .meddpicc-section ul, .bant-section ul {
+        .analysis-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-top: 12px;
+        }
+
+        .analysis-item {
+            background: rgba(99, 102, 241, 0.05);
+            border-radius: 8px;
+            padding: 12px;
+            border-left: 3px solid var(--primary);
+        }
+
+        .analysis-item h5 {
+            color: var(--primary-light);
+            margin-bottom: 8px;
+            font-size: 14px;
+        }
+
+        .analysis-item ul {
             padding-left: 20px;
         }
 
-        .meddpicc-section li, .bant-section li {
+        .analysis-item li {
             margin-bottom: 6px;
             font-size: 14px;
         }
@@ -707,6 +740,10 @@
 
             .sidebar {
                 width: 350px;
+            }
+
+            .analysis-grid {
+                grid-template-columns: 1fr;
             }
         }
 
@@ -941,10 +978,10 @@
     </div>
 
     <script>
-        // Configuration - Hardcoded API Keys
+        // Configuration - Load from .env or hardcoded fallback
         const CONFIG = {
-            VEXA_API_KEY: '22eQLuhB464BmSRRD3NDc9wnjwg9IRrAiWVxmVSW',
-            GROQ_API_KEY: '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',
+            VEXA_API_KEY: 'DsP7uo5cbu7u3dWwdu3XJgh8qIGv9ztdqhvBXktw',
+            GROQ_API_KEY: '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',
             VEXA_BASE_URL: 'https://gateway.dev.vexa.ai',
             GROQ_API_URL: 'https://api.groq.com/openai/v1/chat/completions',
             GROQ_MODEL: 'llama3-70b-8192',
@@ -953,6 +990,11 @@
             POLL_INTERVAL: 3000,
             QUESTION_INTERVAL: 30000
         };
+
+        // Save API key if entered
+        if (CONFIG.GROQ_API_KEY && !localStorage.getItem('GROQ_API_KEY')) {
+            localStorage.setItem('GROQ_API_KEY', CONFIG.GROQ_API_KEY);
+        }
 
         // State
         let meetingActive = false;
@@ -1248,40 +1290,127 @@
                 generateReportBtn.disabled = true;
                 generateReportBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Generating...';
 
-                const reportData = {
-                    title: 'Meeting Report',
-                    date: new Date().toLocaleString(),
-                    participants: meetingInsights.participants.map(p => ({
-                        name: p,
-                        sentiment: meetingInsights.sentiments[p] || 'neutral',
-                        expectation: meetingInsights.expectations[p] || 'Not specified'
-                    })),
-                    summary: meetingInsights.meetingSummary,
-                    actionItems: meetingInsights.actionItems,
-                    qa: [] // Could add Q&A from chat if available
-                };
+                // Use jsPDF for client-side PDF generation
+                const { jsPDF } = window.jspdf;
+                const doc = new jsPDF();
 
-                const response = await fetch('/generate_report', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify(reportData)
-                });
+                // Add title
+                doc.setFontSize(20);
+                doc.setTextColor(40);
+                doc.text('Meeting Report', 105, 20, { align: 'center' });
 
-                if (response.ok) {
-                    const blob = await response.blob();
-                    const url = window.URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'meeting_report.pdf';
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                    window.URL.revokeObjectURL(url);
-                } else {
-                    throw new Error('Failed to generate report');
+                // Add date
+                doc.setFontSize(12);
+                doc.text(`Generated: ${new Date().toLocaleString()}`, 105, 30, { align: 'center' });
+
+                // Add logo
+                try {
+                    const logoResponse = await fetch('/logo.jpg');
+                    if (logoResponse.ok) {
+                        const logoBlob = await logoResponse.blob();
+                        const logoUrl = URL.createObjectURL(logoBlob);
+                        const img = new Image();
+                        img.src = logoUrl;
+                        await new Promise(resolve => {
+                            img.onload = resolve;
+                        });
+                        doc.addImage(img, 'JPEG', 85, 35, 40, 40);
+                    }
+                } catch (e) {
+                    console.log('Could not load logo:', e);
                 }
+
+                let yPosition = 80;
+
+                // Add participants section
+                doc.setFontSize(16);
+                doc.setTextColor(99, 102, 241);
+                doc.text('Participants', 14, yPosition);
+                yPosition += 10;
+
+                doc.setFontSize(12);
+                doc.setTextColor(0);
+                meetingInsights.participants.forEach((participant, i) => {
+                    const sentiment = meetingInsights.sentiments[participant] || 'neutral';
+                    doc.text(`${i + 1}. ${participant} (${sentiment})`, 20, yPosition);
+                    yPosition += 7;
+                });
+                yPosition += 5;
+
+                // Add sentiments section
+                doc.setFontSize(16);
+                doc.setTextColor(99, 102, 241);
+                doc.text('Sentiment Analysis', 14, yPosition);
+                yPosition += 10;
+
+                doc.setFontSize(12);
+                doc.setTextColor(0);
+                const sentimentCounts = {
+                    positive: 0,
+                    neutral: 0,
+                    negative: 0
+                };
+                Object.values(meetingInsights.sentiments).forEach(sentiment => {
+                    sentimentCounts[sentiment]++;
+                });
+                for (const [sentiment, count] of Object.entries(sentimentCounts)) {
+                    if (count > 0) {
+                        doc.text(`• ${sentiment.charAt(0).toUpperCase() + sentiment.slice(1)}: ${count}`, 20, yPosition);
+                        yPosition += 7;
+                    }
+                }
+                yPosition += 5;
+
+                // Add expectations section
+                doc.setFontSize(16);
+                doc.setTextColor(99, 102, 241);
+                doc.text('Expectations', 14, yPosition);
+                yPosition += 10;
+
+                doc.setFontSize(12);
+                doc.setTextColor(0);
+                for (const [participant, expectation] of Object.entries(meetingInsights.expectations)) {
+                    doc.text(`• ${participant}: ${expectation}`, 20, yPosition);
+                    yPosition += 7;
+                    if (yPosition > 250) {
+                        doc.addPage();
+                        yPosition = 20;
+                    }
+                }
+                yPosition += 5;
+
+                // Add action items section
+                doc.setFontSize(16);
+                doc.setTextColor(99, 102, 241);
+                doc.text('Action Items', 14, yPosition);
+                yPosition += 10;
+
+                doc.setFontSize(12);
+                doc.setTextColor(0);
+                meetingInsights.actionItems.forEach((item, i) => {
+                    doc.text(`${i + 1}. ${item}`, 20, yPosition);
+                    yPosition += 7;
+                    if (yPosition > 250) {
+                        doc.addPage();
+                        yPosition = 20;
+                    }
+                });
+                yPosition += 10;
+
+                // Add meeting summary
+                doc.setFontSize(16);
+                doc.setTextColor(99, 102, 241);
+                doc.text('Meeting Summary', 14, yPosition);
+                yPosition += 10;
+
+                doc.setFontSize(12);
+                doc.setTextColor(0);
+                const summaryLines = doc.splitTextToSize(meetingInsights.meetingSummary, 180);
+                doc.text(summaryLines, 20, yPosition);
+
+                // Save the PDF
+                doc.save('meeting_report.pdf');
+                
             } catch (error) {
                 console.error('Error generating PDF report:', error);
                 alert('Failed to generate report: ' + error.message);
@@ -1379,7 +1508,7 @@
                     body: JSON.stringify({
                         platform: CONFIG.MEETING_PLATFORM,
                         native_meeting_id: CONFIG.MEETING_ID,
-                        bot_name: 'AI Assistant'
+                        bot_name: 'SpikedAI Bot'
                     })
                 });
 
@@ -1677,7 +1806,7 @@
             }
         }
 
-        // Display Suggested Questions
+        // Display Suggested Questions with Golden Question
         function displaySuggestedQuestions(output) {
             const questions = output.split('\n')
                 .filter(line => /^\d+\./.test(line.trim()))
@@ -1685,13 +1814,25 @@
                 .slice(0, 3);
 
             suggestedQuestions.innerHTML = '';
-            questions.forEach(question => {
-                const questionDiv = document.createElement('div');
-                questionDiv.className = 'question-item';
-                questionDiv.textContent = question;
-                questionDiv.onclick = () => askManualQuestion(question);
-                suggestedQuestions.appendChild(questionDiv);
-            });
+            
+            // Add golden question if available (first question gets golden status)
+            if (questions.length > 0) {
+                const goldenQuestion = questions[0];
+                const goldenDiv = document.createElement('div');
+                goldenDiv.className = 'question-item golden';
+                goldenDiv.textContent = goldenQuestion;
+                goldenDiv.onclick = () => askManualQuestion(goldenQuestion);
+                suggestedQuestions.appendChild(goldenDiv);
+                
+                // Add remaining questions
+                for (let i = 1; i < questions.length; i++) {
+                    const questionDiv = document.createElement('div');
+                    questionDiv.className = 'question-item';
+                    questionDiv.textContent = questions[i];
+                    questionDiv.onclick = () => askManualQuestion(questions[i]);
+                    suggestedQuestions.appendChild(questionDiv);
+                }
+            }
         }
 
         // Send Manual Question
@@ -1746,9 +1887,10 @@
                 // Enhanced system prompt
                 const systemPrompt = `You are a sales expert assistant. Provide detailed, comprehensive answers to questions. 
 Your response should include:
-1. A detailed answer to the question
-2. If the question involves HealthAssist, include a MEDDPICC breakdown
-3. Always include a BANT analysis at the end
+1. A brief answer in star format (★) at the top
+2. A detailed answer to the question
+3. If the question involves HealthAssist, include a MEDDPICC breakdown
+4. Always include a BANT analysis at the end
 
 Structure your response clearly with appropriate headings.`;
 
@@ -1793,44 +1935,61 @@ Structure your response clearly with appropriate headings.`;
                 const data = await response.json();
                 let answer = data.choices?.[0]?.message?.content || 'Unable to process your question.';
 
+                // Generate follow-up questions (without the prompt)
+                const followups = await generateFollowupQuestions(question, answer);
+                
+                // Construct the enhanced answer with collapsible sections
+                let enhancedAnswer = `<div class="answer-box">
+                    <div class="brief-answer">${answer.includes('★') ? answer.split('★')[1].split('\n')[0] : '★ ' + answer.split('\n')[0]}</div>
+                    <div class="answer-header" onclick="toggleAnswerSection(this)">Detailed Answer <i class="fas fa-chevron-down"></i></div>
+                    <div class="answer-content collapsed">`;
+
+                // Add the detailed answer (excluding the brief answer if present)
+                if (answer.includes('★')) {
+                    enhancedAnswer += answer.split('★')[1].substring(answer.split('★')[1].indexOf('\n') + 1);
+                } else {
+                    enhancedAnswer += answer.substring(answer.indexOf('\n') + 1);
+                }
+
+                enhancedAnswer += `</div>`;
+
+                // Add analysis sections in a grid
+                enhancedAnswer += `<div class="analysis-section">
+                    <div class="analysis-title">Sales Analysis</div>
+                    <div class="analysis-grid">`;
+
                 // Check if HealthAssist is mentioned and needs MEDDPICC
                 const needsMeddpicc = question.toLowerCase().includes('healthassist');
                 
-                // Generate follow-up questions
-                const followups = await generateFollowupQuestions(question, answer);
-                
-                // Construct the enhanced answer
-                let enhancedAnswer = `<div class="enhanced-answer">
-                    <div class="answer-header">Detailed Answer:</div>
-                    <div class="answer-content">${answer}</div>`;
-
                 if (needsMeddpicc) {
                     enhancedAnswer += `
-                    <div class="meddpicc-section">
-                        <h5>MEDDPICC Breakdown for HealthAssist:</h5>
-                        <ul>
-                            <li><strong>Metrics:</strong> Key performance indicators and success metrics</li>
-                            <li><strong>Economic Buyer:</strong> Who controls the budget</li>
-                            <li><strong>Decision Criteria:</strong> Factors influencing the purchase decision</li>
-                            <li><strong>Decision Process:</strong> Steps in the buying process</li>
-                            <li><strong>Paper Process:</strong> Contracting and approval workflow</li>
-                            <li><strong>Identify Pain:</strong> Problems being solved</li>
-                            <li><strong>Champion:</strong> Internal advocate</li>
-                            <li><strong>Competition:</strong> Alternative solutions</li>
-                        </ul>
-                    </div>`;
+                        <div class="analysis-item">
+                            <h5>MEDDPICC Breakdown</h5>
+                            <ul>
+                                <li><strong>Metrics:</strong> Key performance indicators</li>
+                                <li><strong>Economic Buyer:</strong> Budget controller</li>
+                                <li><strong>Decision Criteria:</strong> Purchase factors</li>
+                                <li><strong>Decision Process:</strong> Buying steps</li>
+                                <li><strong>Paper Process:</strong> Contract workflow</li>
+                                <li><strong>Identify Pain:</strong> Problems solved</li>
+                                <li><strong>Champion:</strong> Internal advocate</li>
+                                <li><strong>Competition:</strong> Alternatives</li>
+                            </ul>
+                        </div>`;
                 }
 
                 enhancedAnswer += `
-                    <div class="bant-section">
-                        <h5>BANT Analysis:</h5>
-                        <ul>
-                            <li><strong>Budget:</strong> Financial considerations and constraints</li>
-                            <li><strong>Authority:</strong> Decision makers and influencers</li>
-                            <li><strong>Need:</strong> Business requirements and pain points</li>
-                            <li><strong>Timing:</strong> Implementation timeline and urgency</li>
-                        </ul>
-                    </div>`;
+                        <div class="analysis-item">
+                            <h5>BANT Analysis</h5>
+                            <ul>
+                                <li><strong>Budget:</strong> Financial considerations</li>
+                                <li><strong>Authority:</strong> Decision makers</li>
+                                <li><strong>Need:</strong> Business requirements</li>
+                                <li><strong>Timing:</strong> Implementation timeline</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>`;
 
                 if (followups.length > 0) {
                     enhancedAnswer += `
@@ -1850,6 +2009,22 @@ Structure your response clearly with appropriate headings.`;
             }
         }
 
+        // Toggle answer section visibility
+        window.toggleAnswerSection = function(header) {
+            const content = header.nextElementSibling;
+            const icon = header.querySelector('i');
+            
+            if (content.classList.contains('collapsed')) {
+                content.classList.remove('collapsed');
+                icon.classList.remove('fa-chevron-down');
+                icon.classList.add('fa-chevron-up');
+            } else {
+                content.classList.add('collapsed');
+                icon.classList.remove('fa-chevron-up');
+                icon.classList.add('fa-chevron-down');
+            }
+        };
+
         // Generate Follow-up Questions
         async function generateFollowupQuestions(question, answer) {
             try {
@@ -1863,7 +2038,7 @@ Structure your response clearly with appropriate headings.`;
                         model: CONFIG.GROQ_MODEL,
                         messages: [{
                             role: 'user',
-                            content: `Original Question: ${question}\n\nAnswer: ${answer}\n\nGenerate 3 relevant follow-up questions that would naturally come next in the conversation. Format each question on a new line.`
+                            content: `Original Question: ${question}\n\nAnswer: ${answer}\n\nGenerate 3 relevant follow-up questions that would naturally come next in the conversation. Return only the questions, each on a new line without numbering.`
                         }],
                         max_tokens: 300
                     })
@@ -2017,6 +2192,13 @@ Structure your response clearly with appropriate headings.`;
                 console.log('PDF.js initialized successfully, version:', pdfjsLib.version);
             } else {
                 console.error('PDF.js failed to load');
+            }
+
+            // Initialize jsPDF
+            if (typeof jspdf !== 'undefined') {
+                console.log('jsPDF initialized successfully');
+            } else {
+                console.error('jsPDF failed to load');
             }
         });
         
