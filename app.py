@@ -61,7 +61,7 @@ GCS_DOCS_PREFIX = "documents/"
 CHUNK_SIZE = 500
 OVERLAP_SIZE = 50
 TOP_K = 4
-EMBEDDING_MODEL = "intfloat/e5-small-v2"
+EMBEDDING_MODEL = "intfloat/e5-large-v2"
 GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"}
@@ -136,7 +136,7 @@ def initialize_index():
     """Creates a new, empty FAISS index."""
     global faiss_index, chunks, metadata
     logger.info("Initializing new, empty FAISS index.")
-    faiss_index = faiss.IndexFlatIP(384)
+    faiss_index = faiss.IndexFlatIP(1024)
     faiss_index = faiss.IndexIDMap(faiss_index) # Use IndexIDMap to allow deletion by ID
     chunks = []
     metadata = []
