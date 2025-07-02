@@ -14,6 +14,7 @@ import io
 import tempfile
 import re
 import difflib
+from urllib.parse import quote
 
 from PIL import Image
 from pdf2image import convert_from_path
@@ -60,7 +61,7 @@ GCS_DOCS_PREFIX = "documents/"
 
 CHUNK_SIZE = 500
 OVERLAP_SIZE = 50
-TOP_K = 4
+TOP_K = 5
 EMBEDDING_MODEL = "intfloat/e5-large-v2"
 GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -236,31 +237,42 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# --- At the top, after logger setup ---
-QUESTION_BANK_DIR = Path("Question_Bank")
-QUESTION_BANK_PDF = QUESTION_BANK_DIR / "question_bank.pdf"
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Or specify your frontend domain(s) instead of "*"
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-def extract_questions_from_pdf(pdf_path: Path) -> list:
-    """Extracts lines/questions from a PDF file."""
+# --- At the top, after logger setup ---
+def extract_questions_from_pdf_gcs(pdf_path: Path) -> list:
+    """Downloads a PDF from GCS and extracts lines/questions from it."""
     import fitz  # PyMuPDF
     questions = []
     try:
-        if not pdf_path.exists():
-            logger.warning(f"Question bank PDF not found at {pdf_path}. No golden questions loaded.")
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(str(pdf_path))
+        if not blob.exists():
+            logger.warning(f"Question bank PDF not found in GCS at {pdf_path}. No golden questions loaded.")
             return []
-        doc = fitz.open(str(pdf_path))
-        for page in doc:
-            text = page.get_textpage().extractText()
-            lines = [line.strip() for line in text.splitlines() if line.strip()]
-            questions.extend(lines)
-        doc.close()
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=True) as tmp:
+            blob.download_to_filename(tmp.name)
+            doc = fitz.open(tmp.name)
+            for page in doc:
+                text = page.get_textpage().extractText()
+                lines = [line.strip() for line in text.splitlines() if line.strip()]
+                questions.extend(lines)
+            doc.close()
     except Exception as e:
-        logger.error(f"Failed to extract questions from PDF: {e}")
+        logger.error(f"Failed to extract questions from GCS PDF: {e}")
     return questions
 
 # --- At startup ---
-QUESTION_BANK = extract_questions_from_pdf(QUESTION_BANK_PDF)
-logger.info(f"Loaded {len(QUESTION_BANK)} questions from {QUESTION_BANK_PDF}")
+QUESTION_BANK_GCS_PATH = "Question_Bank/question_bank.pdf"
+QUESTION_BANK = extract_questions_from_pdf_gcs(Path(QUESTION_BANK_GCS_PATH))
+logger.info(f"Loaded {len(QUESTION_BANK)} questions from gs://{GCS_BUCKET_NAME}/{QUESTION_BANK_GCS_PATH}")
 
 # ... (Pydantic Models remain the same) ...
 
@@ -276,8 +288,9 @@ class UploadResponse(BaseModel):
 class AskResponse(BaseModel):
     answer: str
     question: str
-    sources: List[str]
+    sources: List[dict]  
     follow_up_questions: List[str] = Field(default_factory=list)
+    sales_followups: List[str] = Field(default_factory=list)
 
 # --- Text Extraction and Processing ---
 
@@ -483,26 +496,37 @@ async def ask_question(request: AskRequest):
 
     if not relevant_chunks:
         answer = "I couldn't find relevant information in the uploaded documents to answer your question."
-        followups = []
+        sales_followups = []
+        client_followups = []
     else:
         context = "\n\n".join(relevant_chunks)
         messages = [
-            {"role": "system", "content": """You are a sales expert assistant.
+            {"role": "system", "content": """
+You are a sales expert assistant.
 
 Your responsibilities:
-1. Provide detailed answers to questions.
-2. If the question involves *HealthAssist, include a concise **MEDDPICC* breakdown, not more than a few lines.
-3. Always include a concise *BANT analysis* at the end of the response, not more than a few lines.
-4. Also suggest 2–3 relevant follow-up questions that are answerable using the context but not already covered in the answer.
+1. Provide detailed answers to questions using the provided context.
+2. If the context is insufficient, state so clearly.
+3. If the question includes general knowledge, use it to enhance your answer.
+4. After your answer, generate two sets of follow-up questions (each as a bullet list):
+   - Sales Follow-up Questions: Questions the sales person can ask the client, answerable using the context but not already covered in the answer.
+   - Client Follow-up Questions: Questions the client might ask the sales person, answerable using the context but not already covered in the answer.
+5. Never hallucinate. If information is missing, say so.
+6. If no context is provided, respond accordingly.
 
-Guidelines:
-- Structure your response clearly using these sections:
-  - ✅ Answer
-  - ✅ MEDDPICC (concise, if applicable)
-  - ✅ BANT (concise)
-  - ✅ Follow-up Questions (as a bullet list)
-  - ❌ Never hallucinate. If information is missing, say so.
-  - If no context is provided, respond accordingly.
+Structure your response as:
+Answer:
+<your answer>
+
+Sales Follow-up Questions:
+- <question 1>
+- <question 2>
+...
+
+Client Follow-up Questions:
+- <question 1>
+- <question 2>
+...
 """            },
             {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}
         ]
@@ -511,25 +535,45 @@ Guidelines:
 
         # --- Parse follow-up questions ---
         import re
-        followups = []
-        match = re.search(r"(?i)follow[- ]?up questions[:\-]?\s*(.*)", raw_response, re.DOTALL)
-        if match:
-            lines = match.group(1).strip().splitlines()
-            followups = [line.strip(" -•1234567890.").strip() for line in lines if line.strip()]
-            followups = followups[:3]  # Limit to 3
 
-        # Clean answer by removing follow-up section (optional)
-        clean_answer = re.split(r"(?i)follow[- ]?up questions[:\-]?", raw_response)[0].strip()
+        # Extract answer section
+        answer_match = re.split(r"(?i)sales follow[- ]?up questions[:\-]?", raw_response)
+        clean_answer = answer_match[0].strip() if answer_match else raw_response.strip()
 
-        # After extracting followups from the LLM response:
-        golden, others = find_golden_questions(followups, QUESTION_BANK)
-        ordered_followups = golden + [q for q in others if q not in golden]
+        # Extract sales follow-ups
+        sales_followups = []
+        client_followups = []
+        sales_match = re.search(r"(?i)sales follow[- ]?up questions[:\-]?\s*(.*?)(?:(?:client follow[- ]?up questions[:\-]?)|$)", raw_response, re.DOTALL)
+        if sales_match:
+            sales_lines = sales_match.group(1).strip().splitlines()
+            sales_followups = [line.strip(" -•1234567890.").strip() for line in sales_lines if line.strip()]
+
+        # Extract client follow-ups
+        client_match = re.search(r"(?i)client follow[- ]?up questions[:\-]?\s*(.*)", raw_response, re.DOTALL)
+        if client_match:
+            client_lines = client_match.group(1).strip().splitlines()
+            client_followups = [line.strip(" -•1234567890.").strip() for line in client_lines if line.strip()]
+
+        # Limit to 3 each
+        sales_followups = sales_followups[:3]
+        client_followups = client_followups[:3]
+
+        # Golden question logic (optional, for client followups)
+        golden, others = find_golden_questions(client_followups, QUESTION_BANK)
+        ordered_client_followups = golden + [q for q in others if q not in golden]
 
     return AskResponse(
         answer=clean_answer,
         question=question,
-        sources=list(sources),
-        follow_up_questions=ordered_followups
+        sources=[
+        {
+            "filename": fname,
+            "url": f"/download/{quote(fname)}"        
+        }
+        for fname in sources
+        ],
+        follow_up_questions=ordered_client_followups,
+        sales_followups=sales_followups
     )
 
 @app.get("/documents", summary="List all indexed documents and metadata")
@@ -580,6 +624,36 @@ async def delete_document(filename: str):
     except Exception as e:
         logger.error(f"Unexpected error during deletion: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred.")
+    
+from fastapi.responses import StreamingResponse
+
+@app.get("/download/{filename}", summary="Download a document from GCS")
+async def download_document(filename: str):
+    """Streams a file from GCS for download."""
+    sanitized_filename = sanitize_filename(filename)
+    blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(blob_path)
+        if not blob.exists():
+            raise HTTPException(status_code=404, detail=f"File '{sanitized_filename}' not found in GCS.")
+
+        # Download to a temporary file and stream it
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            blob.download_to_filename(tmp.name)
+            tmp.seek(0)
+            file_like = open(tmp.name, "rb")
+            return StreamingResponse(
+                file_like,
+                media_type="application/octet-stream",
+                headers={"Content-Disposition": f"attachment; filename={sanitized_filename}"}
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to download file {sanitized_filename} from GCS: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to download file from cloud storage.")
 
 @app.delete("/reset", summary="Delete all documents and vector DB")
 def delete_all_documents():
