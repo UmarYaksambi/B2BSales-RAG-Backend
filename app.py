@@ -58,6 +58,7 @@ METADATA_PATH = VECTOR_DB_DIR / "metadata.pkl"
 GCS_INDEX_BLOB_NAME = "vector_store/faiss_index.bin"
 GCS_METADATA_BLOB_NAME = "vector_store/metadata.pkl"
 GCS_DOCS_PREFIX = "documents/"
+BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
 
 CHUNK_SIZE = 500
 OVERLAP_SIZE = 50
@@ -510,6 +511,12 @@ Your responsibilities:
 3. If the question includes general knowledge, use it to enhance your answer.
 4. After your answer, generate two sets of follow-up questions (each as a bullet list):
    - Sales Follow-up Questions: Questions the sales person can ask the client, answerable using the context but not already covered in the answer.
+        Start with phrases like:
+            Would you like to know...,
+            Should I walk you through...,
+            Do you want to explore...,
+            Can I show you...,
+            Are you interested in...
    - Client Follow-up Questions: Questions the client might ask the sales person, answerable using the context but not already covered in the answer.
 5. Never hallucinate. If information is missing, say so.
 6. If no context is provided, respond accordingly.
@@ -568,7 +575,7 @@ Client Follow-up Questions:
         sources=[
         {
             "filename": fname,
-            "url": f"/download/{quote(fname)}"        
+            "url": f"{BASE_URL}/download/{quote(fname)}"        
         }
         for fname in sources
         ],
