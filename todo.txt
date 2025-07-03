@@ -1,0 +1,5 @@
+metadata pickle -> jsonl
+stream sources on ciick instead of download
+test smaller llama models
+test OpenAi's embedding models
+mirgate vexa.ai to backend
