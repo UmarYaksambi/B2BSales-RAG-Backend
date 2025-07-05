@@ -1,5 +1,18 @@
+backend:
 metadata pickle -> jsonl
 stream sources on ciick instead of download
 test smaller llama models
 test OpenAi's embedding models
 mirgate vexa.ai to backend
+contextual awareness
+explore Graph RAG
+explore Amazon Textract (probably no)
+webcrawler  
+Donut for diagram parsing or Pix2Struct
+
+frontend:
+migrate to Vite React
+redesign !
+
+Authentication
+
