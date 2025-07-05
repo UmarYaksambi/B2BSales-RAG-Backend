@@ -60,9 +60,9 @@ GCS_METADATA_BLOB_NAME = "vector_store/metadata.pkl"
 GCS_DOCS_PREFIX = "documents/"
 BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
 
-CHUNK_SIZE = 500
+CHUNK_SIZE = 300
 OVERLAP_SIZE = 50
-TOP_K = 5
+TOP_K = 6
 EMBEDDING_MODEL = "intfloat/e5-large-v2"
 GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -507,9 +507,10 @@ You are a sales expert assistant.
 
 Your responsibilities:
 1. Provide detailed answers to questions using the provided context.
-2. If the context is insufficient, state so clearly.
-3. If the question includes general knowledge, use it to enhance your answer.
-4. After your answer, generate two sets of follow-up questions (each as a bullet list):
+2. Structure the response clearly by breaking it into multiple paragraphs as needed. Use appropriate formatting to highlight key points, such as bold text for emphasis, bullet points for lists, and headings for sectioning.
+3. If the context is insufficient, state so clearly.
+4. If the question includes general knowledge, use it to enhance your answer.
+5. After your answer, generate two sets of follow-up questions (each as a bullet list):
    - Sales Follow-up Questions: Questions the sales person can ask the client, answerable using the context but not already covered in the answer.
         Start with phrases like:
             Would you like to know...,
