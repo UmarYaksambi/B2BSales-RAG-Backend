@@ -70,6 +70,8 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"}
 
 # --- API Keys & Global State ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+VEXA_API_BASE_URL = "https://gateway.dev.vexa.ai"
+VEXA_API_KEY = os.getenv("VEXA_API_KEY", "").strip()
 
 if not GROQ_API_KEY:
     logger.warning("GROQ_API_KEY environment variable not set. Chat completions will fail.")
@@ -377,6 +379,75 @@ def find_golden_questions(followups: list, question_bank: list, threshold: float
         else:
             others.append(fq)
     return golden, others
+
+# --- Vexa API Integration ---
+def get_vexa_headers():
+    if not VEXA_API_KEY:
+        raise HTTPException(status_code=500, detail="VEXA_API_KEY not set in environment.")
+    return {
+        "X-API-Key": VEXA_API_KEY,
+        "Content-Type": "application/json"
+    }
+
+async def vexa_request(method: str, endpoint: str, params=None, json=None):
+    url = f"{VEXA_API_BASE_URL}{endpoint}"
+    headers = get_vexa_headers()
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.request(method, url, headers=headers, params=params, json=json)
+        try:
+            resp.raise_for_status()
+        except Exception as e:
+            logger.error(f"Vexa API error: {resp.text}")
+            raise HTTPException(status_code=resp.status_code, detail=resp.text)
+        return resp.json()
+
+# --- Vexa API Endpoints ---
+
+@app.post("/vexa/bots", summary="Request a Vexa bot for a meeting")
+async def vexa_request_bot(payload: dict):
+    """
+    Proxy to Vexa: Request a transcription bot for a meeting.
+    Payload should include: platform, native_meeting_id, language (optional), bot_name (optional)
+    """
+    return await vexa_request("POST", "/bots", json=payload)
+
+@app.get("/vexa/transcripts/{platform}/{meeting_id}", summary="Get real-time meeting transcript from Vexa")
+async def vexa_get_transcript(platform: str, meeting_id: str):
+    endpoint = f"/transcripts/{platform}/{meeting_id}"
+    return await vexa_request("GET", endpoint)
+
+@app.get("/vexa/bots/status", summary="Get status of running Vexa bots")
+async def vexa_bots_status():
+    return await vexa_request("GET", "/bots/status")
+
+@app.put("/vexa/bots/{platform}/{meeting_id}/config", summary="Update Vexa bot configuration")
+async def vexa_update_bot_config(platform: str, meeting_id: str, payload: dict):
+    endpoint = f"/bots/{platform}/{meeting_id}/config"
+    return await vexa_request("PUT", endpoint, json=payload)
+
+@app.delete("/vexa/bots/{platform}/{meeting_id}", summary="Stop a Vexa bot")
+async def vexa_stop_bot(platform: str, meeting_id: str):
+    endpoint = f"/bots/{platform}/{meeting_id}"
+    return await vexa_request("DELETE", endpoint)
+
+@app.get("/vexa/meetings", summary="List your Vexa meetings")
+async def vexa_list_meetings():
+    return await vexa_request("GET", "/meetings")
+
+@app.patch("/vexa/meetings/{platform}/{meeting_id}", summary="Update Vexa meeting data")
+async def vexa_update_meeting(platform: str, meeting_id: str, payload: dict):
+    endpoint = f"/meetings/{platform}/{meeting_id}"
+    return await vexa_request("PATCH", endpoint, json=payload)
+
+@app.delete("/vexa/meetings/{platform}/{meeting_id}", summary="Delete Vexa meeting and transcripts")
+async def vexa_delete_meeting(platform: str, meeting_id: str):
+    endpoint = f"/meetings/{platform}/{meeting_id}"
+    return await vexa_request("DELETE", endpoint)
+
+@app.put("/vexa/user/webhook", summary="Set Vexa user webhook URL")
+async def vexa_set_webhook(payload: dict):
+    endpoint = "/user/webhook"
+    return await vexa_request("PUT", endpoint, json=payload)
 
 # --- API Endpoints ---
 @app.get("/", summary="Health Check")
