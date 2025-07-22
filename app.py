@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field, HttpUrl
 import httpx
 from google.cloud import storage
 from google.api_core.exceptions import GoogleAPIError, NotFound
-import jsonlines  
+import jsonlines
 from trafilatura import extract
 from trafilatura.settings import use_config
 from bs4 import BeautifulSoup
@@ -58,7 +58,7 @@ VECTOR_DB_DIR.mkdir(exist_ok=True)
 FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
 METADATA_PATH = VECTOR_DB_DIR / "metadata.jsonl"
 GCS_INDEX_BLOB_NAME = "vector_store/faiss_index.bin"
-GCS_METADATA_BLOB_NAME = "vector_store/metadata.jsonl" 
+GCS_METADATA_BLOB_NAME = "vector_store/metadata.jsonl"
 GCS_DOCS_PREFIX = "documents/"
 BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
 
@@ -126,11 +126,11 @@ async def get_embeddings(texts: List[str]) -> np.ndarray:
         raise HTTPException(status_code=500, detail="Embedding model not initialized.")
     if not texts:
         return np.array([])
-    
+
     prefixed_texts = [f"passage: {text.strip()}" for text in texts if text and text.strip()]
     if not prefixed_texts:
         return np.array([])
-        
+
     batch_dict = embedding_tokenizer(prefixed_texts, max_length=512, padding=True, truncation=True, return_tensors='pt').to(device)
     with torch.no_grad():
         outputs = embedding_model(**batch_dict)
@@ -143,7 +143,7 @@ def initialize_index():
     global faiss_index, chunks, metadata
     logger.info("Initializing new, empty FAISS index.")
     faiss_index = faiss.IndexFlatIP(1024)
-    faiss_index = faiss.IndexIDMap(faiss_index) 
+    faiss_index = faiss.IndexIDMap(faiss_index)
     chunks = []
     metadata = []
 
@@ -165,7 +165,7 @@ def save_vector_db_to_gcs():
                 # Ensure the 'chunk' key is present in the metadata for persistence
                 # and then retrieve it back when loading.
                 meta_to_write = meta_item.copy()
-                meta_to_write["chunk"] = chunks[i] 
+                meta_to_write["chunk"] = chunks[i]
                 writer.write(meta_to_write)
 
         client = get_gcs_client()
@@ -210,7 +210,7 @@ def load_vector_db_from_gcs():
             for meta_item in reader:
                 chunk = meta_item.pop("chunk", "")
                 chunks.append(chunk)
-                metadata.append(meta_item) 
+                metadata.append(meta_item)
 
         if faiss_index is not None and faiss_index.ntotal == len(chunks) and len(chunks) == len(metadata):
             logger.info(f"Successfully loaded FAISS index with {faiss_index.ntotal} vectors from GCS.")
@@ -251,7 +251,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -297,8 +297,8 @@ class UploadResponse(BaseModel):
 class AskResponse(BaseModel):
     answer: str
     question: str
-    sources: List[dict]  
-    follow_up_questions: List[str] = Field(default_factory=list, alias="client_followups") 
+    sources: List[dict]
+    follow_up_questions: List[str] = Field(default_factory=list, alias="client_followups")
     sales_followups: List[str] = Field(default_factory=list)
 
 class CrawlRequest(BaseModel):
@@ -313,7 +313,19 @@ class CrawlResponse(BaseModel):
     main_text: str
     comments: str | None = None
     raw_text: str | None = None
-    source: str | None = None    
+    source: str | None = None
+
+class TranscriptEntry(BaseModel):
+    speaker: Optional[str] = None
+    text: str
+
+class GetQuestionsRequest(BaseModel):
+    transcript: List[TranscriptEntry]
+    auto_questions_enabled: bool = Field(..., alias="auto_questions_enabled")
+    meeting_active: bool = Field(..., alias="meeting_active")
+
+class GetQuestionsResponse(BaseModel):
+    questions: List[str]
 
 # --- Text Extraction and Processing ---
 
@@ -362,7 +374,7 @@ def extract_text_from_file(file_path: Path) -> str:
                 if slide_text: text += "\n".join(slide_text) + "\n"
         else:
             raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
-        
+
         if not text.strip():
             raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
         return text.strip()
@@ -378,7 +390,7 @@ async def query_groq(messages: List[dict]) -> str:
             response = await client.post(
                 GROQ_API_URL,
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.2}
+                json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.2, "max_tokens": 300}
             )
             logger.info(f"Groq API response status: {response.status_code}")
             logger.info(f"Groq API response body: {response.text}")
@@ -393,7 +405,7 @@ def find_golden_questions(followups: list, question_bank: list, threshold: float
     golden, others = [], []
     for fq in followups:
         matches = difflib.get_close_matches(fq, question_bank, n=1, cutoff=threshold)
-        if matches or fq in question_bank: 
+        if matches or fq in question_bank:
             golden.append(fq)
         else:
             others.append(fq)
@@ -484,17 +496,17 @@ async def refresh_index():
     client = get_gcs_client()
     bucket = client.bucket(GCS_BUCKET_NAME)
     blobs = bucket.list_blobs(prefix=GCS_DOCS_PREFIX)
-    
+
     indexed_files = {meta["filename"] for meta in metadata}
     new_files = [blob for blob in blobs if not blob.name.endswith("/") and Path(blob.name).name not in indexed_files]
 
     if not new_files:
         return {"message": "All GCS documents already indexed."}
-    
+
     new_count = 0
     for blob in new_files:
         with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir) / Path(blob.name).name  
+            temp_path = Path(temp_dir) / Path(blob.name).name
             blob.download_to_filename(str(temp_path))
             try:
                 text = extract_text_from_file(temp_path)
@@ -591,17 +603,17 @@ async def ask_question(request: AskRequest):
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
     if faiss_index is None or faiss_index.ntotal == 0:
         raise HTTPException(status_code=404, detail="No documents uploaded or indexed yet.")
-    
+
     query_embedding = await get_embeddings([f"query: {question}"])
     if query_embedding.size == 0:
         raise HTTPException(status_code=500, detail="Could not generate embedding for the question.")
-        
+
     k = min(TOP_K, faiss_index.ntotal)
     distances, labels = faiss_index.search(query_embedding, k)  # type: ignore
 
     relevant_chunks, sources = [], set()
     for i, chunk_id in enumerate(labels[0]):
-        if chunk_id != -1 and distances[0][i] > 0.3:  
+        if chunk_id != -1 and distances[0][i] > 0.3:
             relevant_chunks.append(chunks[chunk_id])
             # Ensure filename exists in metadata before adding to sources
             if 'filename' in metadata[chunk_id]:
@@ -679,20 +691,71 @@ Client Follow-up Questions:
         ordered_client_followups = golden + [q for q in others if q not in golden]
     else:
         ordered_client_followups = []
-    
+
     return AskResponse(
         answer=clean_answer,
         question=question,
         sources=[
             {
                 "filename": fname,
-                "url": f"{BASE_URL}/download/{quote(fname)}"        
+                "url": f"{BASE_URL}/download/{quote(fname)}"
             }
             for fname in sources
         ],
         client_followups=ordered_client_followups, # Uses alias
         sales_followups=sales_followups_list
     )
+
+@app.post("/getQuestions", response_model=GetQuestionsResponse, summary="Generate relevant questions from a transcript")
+async def get_questions(request: GetQuestionsRequest):
+    """
+    Analyzes the latest part of a meeting transcript and generates relevant questions
+    that could be asked next, based on the conversation's context.
+    """
+    if not request.meeting_active or not request.auto_questions_enabled or not request.transcript:
+        return GetQuestionsResponse(questions=[])
+
+    try:
+        # Use the last 10 messages for context, as in the reference
+        recent_messages = request.transcript[-10:]
+        formatted_transcript = "\n".join(
+            [f"{msg.speaker or 'Unknown'}: {msg.text}" for msg in recent_messages]
+        )
+
+        # Construct the prompt for the LLM
+        prompt_content = (
+            "Based on this meeting conversation, generate 3 relevant questions that would be valuable to ask next:"
+            f"\n\n{formatted_transcript}\n\n"
+            "Format as: 1. [Question]\n2. [Question]\n3. [Question]"
+        )
+
+        messages = [{"role": "user", "content": prompt_content}]
+        raw_response = await query_groq(messages)
+
+        # Parse the response to extract questions
+        lines = raw_response.strip().splitlines()
+        questions = []
+        for line in lines:
+            # Match lines that start with a number and a period (e.g., "1.", "2. ")
+            if re.match(r"^\d+\.\s*", line.strip()):
+                # Remove the leading number and period to get the clean question text
+                question_text = re.sub(r"^\d+\.\s*", "", line.strip()).strip()
+                if question_text:
+                    questions.append(question_text)
+
+        # Limit to the top 3 questions
+        final_questions = questions[:3]
+
+        return GetQuestionsResponse(questions=final_questions)
+
+    except HTTPException:
+        # Re-raise HTTP exceptions from query_groq
+        raise
+    except Exception as e:
+        logger.error(f"Error generating questions from transcript: {e}", exc_info=True)
+        # Return an empty list or an error response
+        raise HTTPException(status_code=500, detail="Failed to generate questions from transcript.")
+
 
 @app.get("/documents", summary="List all indexed documents and metadata")
 def list_documents():
@@ -708,10 +771,10 @@ def list_documents():
 async def delete_document(filename: str):
     try:
         sanitized_filename = sanitize_filename(filename)
-        
+
         # Find all metadata entries for the given filename
         document_metadata_entries = [meta for meta in metadata if meta.get('filename') == sanitized_filename]
-        
+
         if not document_metadata_entries:
             raise HTTPException(status_code=404, detail=f"Document '{sanitized_filename}' not found.")
 
@@ -734,7 +797,7 @@ async def delete_document(filename: str):
             if metadata[i].get('filename') != sanitized_filename:
                 new_chunks.append(chunks[i])
                 new_metadata.append(metadata[i])
-        
+
         # Update global lists
         chunks[:] = new_chunks
         metadata[:] = new_metadata
@@ -828,7 +891,7 @@ def delete_all_documents():
         for blob in blobs_to_delete:
             blob.delete()
             deleted_blobs.append(blob.name)
-        
+
         logger.info(f"Deleted {len(deleted_blobs)} documents from GCS.")
 
         # Ensure vector store blobs are also deleted from GCS
@@ -893,7 +956,7 @@ def fallback_metadata(html: str) -> dict:
     """Fallback parser using BeautifulSoup if Trafilatura doesn't provide full metadata"""
     soup = BeautifulSoup(html, "html.parser")
     title = soup.title.string.strip() if soup.title and soup.title.string else None
-    
+
     # Attempt to extract author from common meta tags or bylines
     author = None
     author_meta = soup.find('meta', attrs={'name': ['author', 'citation_author']})
@@ -1016,5 +1079,5 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
         main_text=text,
         comments=data.get("comments"),
         raw_text=data.get("raw_text"),
-        source=data.get("source")     
+        source=data.get("source")
     )
