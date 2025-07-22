@@ -8,14 +8,11 @@ from contextlib import asynccontextmanager
 import json
 from datetime import datetime
 import traceback
-import pickle
-from fpdf import FPDF
 import io
 import tempfile
 import re
 import difflib
-from urllib.parse import quote
-
+from urllib.parse import quote, urlparse
 from PIL import Image
 from pdf2image import convert_from_path
 import pytesseract
@@ -28,13 +25,18 @@ import tiktoken
 import fitz  # PyMuPDF
 import torch
 from transformers import AutoTokenizer, AutoModel
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
 import httpx
 from google.cloud import storage
 from google.api_core.exceptions import GoogleAPIError, NotFound
+import jsonlines  
+from trafilatura import extract
+from trafilatura.settings import use_config
+from bs4 import BeautifulSoup
+from uuid import uuid4
 
 # --- Logging Setup ---
 # Configure logging to be more verbose, especially for startup.
@@ -47,16 +49,16 @@ logger = logging.getLogger(__name__)
 
 # --- Configuration ---
 GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "spikedai-bucket-one")
-VECTOR_DB_DIR = Path("./vector_db_local_cache") # Use a local dir as a temporary cache
+VECTOR_DB_DIR = Path("./vector_db")
 
 # Ensure necessary local cache directory exists at startup
 VECTOR_DB_DIR.mkdir(exist_ok=True)
 
 # Define local and GCS paths for the vector store
 FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
-METADATA_PATH = VECTOR_DB_DIR / "metadata.pkl"
+METADATA_PATH = VECTOR_DB_DIR / "metadata.jsonl"
 GCS_INDEX_BLOB_NAME = "vector_store/faiss_index.bin"
-GCS_METADATA_BLOB_NAME = "vector_store/metadata.pkl"
+GCS_METADATA_BLOB_NAME = "vector_store/metadata.jsonl" 
 GCS_DOCS_PREFIX = "documents/"
 BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
 
@@ -141,34 +143,38 @@ def initialize_index():
     global faiss_index, chunks, metadata
     logger.info("Initializing new, empty FAISS index.")
     faiss_index = faiss.IndexFlatIP(1024)
-    faiss_index = faiss.IndexIDMap(faiss_index) # Use IndexIDMap to allow deletion by ID
+    faiss_index = faiss.IndexIDMap(faiss_index) 
     chunks = []
     metadata = []
 
 def save_vector_db_to_gcs():
     """Saves the current index and metadata to local files, then uploads to GCS."""
     logger.info("Attempting to save vector database to GCS...")
-    
+
     if faiss_index is None or faiss_index.ntotal == 0:
         logger.warning("Skipping save to GCS because index is empty.")
-        # Optional: could delete the blobs from GCS here to reflect the empty state
         return
 
     try:
         logger.info(f"Saving FAISS index with {faiss_index.ntotal} vectors locally.")
         faiss.write_index(faiss_index, str(FAISS_INDEX_PATH))
 
-        logger.info(f"Saving metadata for {len(metadata)} chunks locally.")
-        with open(METADATA_PATH, "wb") as f:
-            pickle.dump({"chunks": chunks, "metadata": metadata}, f)
-        
+        logger.info(f"Saving metadata for {len(metadata)} chunks locally as JSONL.")
+        with jsonlines.open(METADATA_PATH, mode='w') as writer:
+            for i, meta_item in enumerate(metadata):
+                # Ensure the 'chunk' key is present in the metadata for persistence
+                # and then retrieve it back when loading.
+                meta_to_write = meta_item.copy()
+                meta_to_write["chunk"] = chunks[i] 
+                writer.write(meta_to_write)
+
         client = get_gcs_client()
         bucket = client.bucket(GCS_BUCKET_NAME)
-        
+
         index_blob = bucket.blob(GCS_INDEX_BLOB_NAME)
         index_blob.upload_from_filename(str(FAISS_INDEX_PATH))
         logger.info(f"Uploaded index to gs://{GCS_BUCKET_NAME}/{GCS_INDEX_BLOB_NAME}")
-        
+
         metadata_blob = bucket.blob(GCS_METADATA_BLOB_NAME)
         metadata_blob.upload_from_filename(str(METADATA_PATH))
         logger.info(f"Uploaded metadata to gs://{GCS_BUCKET_NAME}/{GCS_METADATA_BLOB_NAME}")
@@ -179,37 +185,40 @@ def load_vector_db_from_gcs():
     """Downloads index/metadata from GCS and loads them into memory."""
     global faiss_index, chunks, metadata
     logger.info("Attempting to load vector database from GCS...")
-    
+
     try:
         client = get_gcs_client()
         bucket = client.bucket(GCS_BUCKET_NAME)
-        
+
         index_blob = bucket.blob(GCS_INDEX_BLOB_NAME)
         metadata_blob = bucket.blob(GCS_METADATA_BLOB_NAME)
-        
+
         if not index_blob.exists() or not metadata_blob.exists():
             logger.warning("Vector DB not found in GCS. A new one will be created on first upload.")
             return False
 
         logger.info(f"Downloading index from gs://{GCS_BUCKET_NAME}/{GCS_INDEX_BLOB_NAME}")
         index_blob.download_to_filename(str(FAISS_INDEX_PATH))
-        
+
         logger.info(f"Downloading metadata from gs://{GCS_BUCKET_NAME}/{GCS_METADATA_BLOB_NAME}")
         metadata_blob.download_to_filename(str(METADATA_PATH))
 
         faiss_index = faiss.read_index(str(FAISS_INDEX_PATH))
-        with open(METADATA_PATH, "rb") as f:
-            data = pickle.load(f)
-            chunks = data.get("chunks", [])
-            metadata = data.get("metadata", [])
-        
+        chunks = []
+        metadata = []
+        with jsonlines.open(METADATA_PATH, mode='r') as reader:
+            for meta_item in reader:
+                chunk = meta_item.pop("chunk", "")
+                chunks.append(chunk)
+                metadata.append(meta_item) 
+
         if faiss_index is not None and faiss_index.ntotal == len(chunks) and len(chunks) == len(metadata):
             logger.info(f"Successfully loaded FAISS index with {faiss_index.ntotal} vectors from GCS.")
             return True
         else:
             logger.error("GCS vector DB is inconsistent. Index and metadata do not match. Starting fresh.")
             return False
-            
+
     except Exception as e:
         logger.error(f"Failed to load vector DB from GCS: {e}", exc_info=True)
         return False
@@ -242,16 +251,14 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Or specify your frontend domain(s) instead of "*"
+    allow_origins=["*"], 
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# --- At the top, after logger setup ---
 def extract_questions_from_pdf_gcs(pdf_path: Path) -> list:
     """Downloads a PDF from GCS and extracts lines/questions from it."""
-    import fitz  # PyMuPDF
     questions = []
     try:
         client = get_gcs_client()
@@ -277,8 +284,7 @@ QUESTION_BANK_GCS_PATH = "Question_Bank/question_bank.pdf"
 QUESTION_BANK = extract_questions_from_pdf_gcs(Path(QUESTION_BANK_GCS_PATH))
 logger.info(f"Loaded {len(QUESTION_BANK)} questions from gs://{GCS_BUCKET_NAME}/{QUESTION_BANK_GCS_PATH}")
 
-# ... (Pydantic Models remain the same) ...
-
+# --- Pydantic Models ---
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
 
@@ -292,8 +298,22 @@ class AskResponse(BaseModel):
     answer: str
     question: str
     sources: List[dict]  
-    follow_up_questions: List[str] = Field(default_factory=list)
+    follow_up_questions: List[str] = Field(default_factory=list, alias="client_followups") 
     sales_followups: List[str] = Field(default_factory=list)
+
+class CrawlRequest(BaseModel):
+    url: HttpUrl
+
+class CrawlResponse(BaseModel):
+    url: HttpUrl
+    title: str | None = None
+    author: str | None = None
+    date: str | None = None
+    hostname: str | None = None
+    main_text: str
+    comments: str | None = None
+    raw_text: str | None = None
+    source: str | None = None    
 
 # --- Text Extraction and Processing ---
 
@@ -372,13 +392,17 @@ def find_golden_questions(followups: list, question_bank: list, threshold: float
     """Returns (golden_questions, other_questions) based on similarity to the question bank."""
     golden, others = [], []
     for fq in followups:
-        # Use difflib for fuzzy matching
         matches = difflib.get_close_matches(fq, question_bank, n=1, cutoff=threshold)
-        if matches or fq in question_bank:
+        if matches or fq in question_bank: 
             golden.append(fq)
         else:
             others.append(fq)
     return golden, others
+
+def sanitize_filename(filename: str) -> str:
+    filename = os.path.basename(filename)
+    filename = re.sub(r'[^a-zA-Z0-9_\-.]', '_', filename)
+    return filename
 
 # --- Vexa API Integration ---
 def get_vexa_headers():
@@ -470,21 +494,33 @@ async def refresh_index():
     new_count = 0
     for blob in new_files:
         with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir) / Path(blob.name).name  # preserves extension
+            temp_path = Path(temp_dir) / Path(blob.name).name  
             blob.download_to_filename(str(temp_path))
-            text = extract_text_from_file(temp_path)
-            text_chunks = chunk_text(text)
-            embeddings = await get_embeddings(text_chunks)
-            start_index = len(chunks)
-            ids = np.arange(start_index, start_index + len(text_chunks)).astype("int64")
-            faiss_index.add_with_ids(embeddings, ids) # type: ignore
-            for i, chunk in enumerate(text_chunks):
-                chunks.append(chunk)
-                metadata.append({"id": start_index + i, "filename": Path(blob.name).name})
-            new_count += 1
+            try:
+                text = extract_text_from_file(temp_path)
+                text_chunks = chunk_text(text)
+                if not text_chunks:
+                    logger.warning(f"No text chunks generated for {blob.name}. Skipping indexing.")
+                    continue
+
+                embeddings = await get_embeddings(text_chunks)
+                if embeddings.size == 0:
+                    logger.warning(f"No embeddings generated for {blob.name}. Skipping indexing.")
+                    continue
+
+                start_index = len(chunks)
+                ids = np.arange(start_index, start_index + len(text_chunks)).astype("int64")
+                faiss_index.add_with_ids(embeddings, ids) # type: ignore
+                for i, chunk in enumerate(text_chunks):
+                    chunks.append(chunk)
+                    metadata.append({"id": start_index + i, "filename": Path(blob.name).name})
+                new_count += 1
+            except Exception as e:
+                logger.error(f"Error processing GCS file {blob.name} during refresh: {e}", exc_info=True)
+                # Continue to next file even if one fails
 
     save_vector_db_to_gcs()
-    return {"message": f"Indexed {new_count} new document(s)."}
+    return {"message": f"Indexed {new_count} new document(s). Total chunks: {len(chunks)}"}
 
 @app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document")
 async def upload_file(file: UploadFile = File(...)):
@@ -543,15 +579,18 @@ async def upload_file(file: UploadFile = File(...)):
         logger.error(f"Unexpected error during upload: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
-@app.post("/ask", response_model=AskResponse, summary="Ask a Question")
+@app.post("/ask", response_model=AskResponse, summary="Ask a Question and get relevant information and follow-up questions")
 async def ask_question(request: AskRequest):
-    """Searches for relevant context and uses an LLM to answer a question, and returns follow-up questions."""
+    """
+    Searches for relevant context from uploaded documents, uses an LLM to answer the question,
+    and generates two types of follow-up questions: for the sales person and for the client.
+    """
 
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
     if faiss_index is None or faiss_index.ntotal == 0:
-        raise HTTPException(status_code=404, detail="No documents uploaded.")
+        raise HTTPException(status_code=404, detail="No documents uploaded or indexed yet.")
     
     query_embedding = await get_embeddings([f"query: {question}"])
     if query_embedding.size == 0:
@@ -562,15 +601,17 @@ async def ask_question(request: AskRequest):
 
     relevant_chunks, sources = [], set()
     for i, chunk_id in enumerate(labels[0]):
-        if chunk_id != -1 and distances[0][i] > 0.3:  # Using a score threshold
+        if chunk_id != -1 and distances[0][i] > 0.3:  
             relevant_chunks.append(chunks[chunk_id])
-            sources.add(metadata[chunk_id]["filename"])
+            # Ensure filename exists in metadata before adding to sources
+            if 'filename' in metadata[chunk_id]:
+                sources.add(metadata[chunk_id]["filename"])
 
-    if not relevant_chunks:
-        answer = "I couldn't find relevant information in the uploaded documents to answer your question."
-        sales_followups = []
-        client_followups = []
-    else:
+    clean_answer = "I couldn't find relevant information in the uploaded documents to answer your question."
+    sales_followups_list = []
+    client_followups_list = []
+
+    if relevant_chunks:
         context = "\n\n".join(relevant_chunks)
         messages = [
             {"role": "system", "content": """
@@ -590,8 +631,8 @@ Your responsibilities:
             Can I show you...,
             Are you interested in...
    - Client Follow-up Questions: Questions the client might ask the sales person, answerable using the context but not already covered in the answer.
-5. Never hallucinate. If information is missing, say so.
-6. If no context is provided, respond accordingly.
+6. Never hallucinate. If information is missing, say so.
+7. If no context is provided, respond accordingly.
 
 Structure your response as:
 Answer:
@@ -613,74 +654,90 @@ Client Follow-up Questions:
         raw_response = await query_groq(messages)
 
         # --- Parse follow-up questions ---
-        import re
-
         # Extract answer section
-        answer_match = re.split(r"(?i)sales follow[- ]?up questions[:\-]?", raw_response)
-        clean_answer = answer_match[0].strip() if answer_match else raw_response.strip()
+        answer_parts = re.split(r"(?i)sales follow[- ]?up questions[:\-]?", raw_response, 1)
+        clean_answer = answer_parts[0].replace("Answer:", "").strip() if answer_parts else raw_response.strip()
 
         # Extract sales follow-ups
-        sales_followups = []
-        client_followups = []
         sales_match = re.search(r"(?i)sales follow[- ]?up questions[:\-]?\s*(.*?)(?:(?:client follow[- ]?up questions[:\-]?)|$)", raw_response, re.DOTALL)
         if sales_match:
             sales_lines = sales_match.group(1).strip().splitlines()
-            sales_followups = [line.strip(" -•1234567890.").strip() for line in sales_lines if line.strip()]
+            sales_followups_list = [line.strip(" -•*1234567890.").strip() for line in sales_lines if line.strip()]
 
         # Extract client follow-ups
         client_match = re.search(r"(?i)client follow[- ]?up questions[:\-]?\s*(.*)", raw_response, re.DOTALL)
         if client_match:
             client_lines = client_match.group(1).strip().splitlines()
-            client_followups = [line.strip(" -•1234567890.").strip() for line in client_lines if line.strip()]
+            client_followups_list = [line.strip(" -•*1234567890.").strip() for line in client_lines if line.strip()]
 
         # Limit to 3 each
-        sales_followups = sales_followups[:3]
-        client_followups = client_followups[:3]
+        sales_followups_list = sales_followups_list[:3]
+        client_followups_list = client_followups_list[:3]
 
-        # Golden question logic (optional, for client followups)
-        golden, others = find_golden_questions(client_followups, QUESTION_BANK)
+        # Golden question logic for client followups
+        golden, others = find_golden_questions(client_followups_list, QUESTION_BANK)
         ordered_client_followups = golden + [q for q in others if q not in golden]
-
+    else:
+        ordered_client_followups = []
+    
     return AskResponse(
         answer=clean_answer,
         question=question,
         sources=[
-        {
-            "filename": fname,
-            "url": f"{BASE_URL}/download/{quote(fname)}"        
-        }
-        for fname in sources
+            {
+                "filename": fname,
+                "url": f"{BASE_URL}/download/{quote(fname)}"        
+            }
+            for fname in sources
         ],
-        follow_up_questions=ordered_client_followups,
-        sales_followups=sales_followups
+        client_followups=ordered_client_followups, # Uses alias
+        sales_followups=sales_followups_list
     )
 
 @app.get("/documents", summary="List all indexed documents and metadata")
 def list_documents():
     docs = {}
     for meta in metadata:
-        fname = meta["filename"]
-        docs.setdefault(fname, []).append(meta["id"])
+        fname = meta.get("filename")
+        chunk_id = meta.get("id")
+        if fname and chunk_id is not None:
+            docs.setdefault(fname, []).append(chunk_id)
     return [{"filename": fname, "chunk_ids": ids, "total_chunks": len(ids)} for fname, ids in docs.items()]
 
 @app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings")
 async def delete_document(filename: str):
     try:
         sanitized_filename = sanitize_filename(filename)
-        if not any(meta['filename'] == sanitized_filename for meta in metadata):
+        
+        # Find all metadata entries for the given filename
+        document_metadata_entries = [meta for meta in metadata if meta.get('filename') == sanitized_filename]
+        
+        if not document_metadata_entries:
             raise HTTPException(status_code=404, detail=f"Document '{sanitized_filename}' not found.")
 
-        ids_to_remove = np.array([meta['id'] for meta in metadata if meta['filename'] == sanitized_filename], dtype='int64')
-        if ids_to_remove.size > 0 and faiss_index is not None:
-            faiss_index.remove_ids(ids_to_remove)
-            logger.info(f"Removed {ids_to_remove.size} vectors from FAISS index for document '{sanitized_filename}'.")
+        ids_to_remove = np.array([meta['id'] for meta in document_metadata_entries if 'id' in meta], dtype='int64')
 
+        if ids_to_remove.size > 0 and faiss_index is not None:
+            # Check if IDs exist in the index before attempting removal
+            existing_ids_in_index = set(faiss_index.get_ids()) # type: ignore
+            actual_ids_to_remove = np.array([id_val for id_val in ids_to_remove if id_val in existing_ids_in_index], dtype='int64')
+
+            if actual_ids_to_remove.size > 0:
+                faiss_index.remove_ids(actual_ids_to_remove)
+                logger.info(f"Removed {actual_ids_to_remove.size} vectors from FAISS index for document '{sanitized_filename}'.")
+            else:
+                logger.info(f"No corresponding IDs found in FAISS index for document '{sanitized_filename}'.")
+
+        # Rebuild chunks and metadata lists, excluding the deleted document's data
         new_chunks, new_metadata = [], []
         for i in range(len(chunks)):
-            if metadata[i]['filename'] != sanitized_filename:
+            if metadata[i].get('filename') != sanitized_filename:
                 new_chunks.append(chunks[i])
                 new_metadata.append(metadata[i])
-        chunks[:], metadata[:] = new_chunks, new_metadata
+        
+        # Update global lists
+        chunks[:] = new_chunks
+        metadata[:] = new_metadata
 
         save_vector_db_to_gcs()
 
@@ -688,46 +745,68 @@ async def delete_document(filename: str):
             client = get_gcs_client()
             bucket = client.bucket(GCS_BUCKET_NAME)
             blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
-            bucket.blob(blob_path).delete()
-            logger.info(f"Deleted original document from GCS: {blob_path}")
+            blob = bucket.blob(blob_path)
+            if blob.exists():
+                blob.delete()
+                logger.info(f"Deleted original document from GCS: {blob_path}")
+            else:
+                logger.warning(f"Original document not found in GCS for deletion: {blob_path}. It might have been a crawled URL.")
         except NotFound:
             logger.warning(f"Original document not found in GCS for deletion: {blob_path}")
         except Exception as e:
             logger.error(f"Failed to delete document from GCS: {e}")
             raise HTTPException(status_code=500, detail="Failed to delete document from cloud storage.")
 
-        return {"message": f"Document '{sanitized_filename}' and its associated data have been successfully deleted."}
+        return {"message": f"Document '{sanitized_filename}' and its associated data have been successfully deleted. Remaining chunks: {len(chunks)}"}
     except HTTPException as e:
         logger.error(f"HTTP exception during deletion: {e.detail}")
         raise
     except Exception as e:
         logger.error(f"Unexpected error during deletion: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred.")
-    
-from fastapi.responses import StreamingResponse
 
-@app.get("/download/{filename}", summary="Download a document from GCS")
-async def download_document(filename: str):
-    """Streams a file from GCS for download."""
+@app.get("/download/{filename}", summary="Download or view a document from GCS")
+async def download_document(filename: str, background_tasks: BackgroundTasks):
+    """
+    Streams PDF files for in-browser viewing.
+    For all other file types, it streams the content as a download attachment.
+    """
     sanitized_filename = sanitize_filename(filename)
     blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
+
     try:
         client = get_gcs_client()
         bucket = client.bucket(GCS_BUCKET_NAME)
         blob = bucket.blob(blob_path)
-        if not blob.exists():
-            raise HTTPException(status_code=404, detail=f"File '{sanitized_filename}' not found in GCS.")
 
-        # Download to a temporary file and stream it
-        with tempfile.NamedTemporaryFile(delete=False) as tmp:
-            blob.download_to_filename(tmp.name)
-            tmp.seek(0)
-            file_like = open(tmp.name, "rb")
+        if not blob.exists():
+            raise HTTPException(status_code=404, detail=f"File '{sanitized_filename}' not found.")
+
+        # --- Logic to stream PDFs and download other files ---
+        if sanitized_filename.lower().endswith('.pdf'):
             return StreamingResponse(
-                file_like,
-                media_type="application/octet-stream",
-                headers={"Content-Disposition": f"attachment; filename={sanitized_filename}"}
+                blob.open("rb"),
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename="{sanitized_filename}"'}
             )
+        else:
+            # Stream directly from GCS blob for other file types as attachment
+            # Set a more appropriate media type if known, otherwise application/octet-stream
+            media_type = "application/octet-stream"
+            # Attempt to infer a more specific media type based on extension
+            if sanitized_filename.lower().endswith('.docx'):
+                media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            elif sanitized_filename.lower().endswith('.xlsx'):
+                media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            elif sanitized_filename.lower().endswith('.pptx'):
+                media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+            return StreamingResponse(
+                blob.open("rb"),
+                media_type=media_type,
+                headers={"Content-Disposition": f'attachment; filename="{sanitized_filename}"'}
+            )
+
     except HTTPException:
         raise
     except Exception as e:
@@ -742,16 +821,200 @@ def delete_all_documents():
     client = get_gcs_client()
     bucket = client.bucket(GCS_BUCKET_NAME)
 
-    deleted = []
-    for blob in bucket.list_blobs(prefix=GCS_DOCS_PREFIX):
-        blob.delete()
-        deleted.append(blob.name)
+    deleted_blobs = []
+    try:
+        # List and delete all blobs under the GCS_DOCS_PREFIX
+        blobs_to_delete = list(bucket.list_blobs(prefix=GCS_DOCS_PREFIX))
+        for blob in blobs_to_delete:
+            blob.delete()
+            deleted_blobs.append(blob.name)
+        
+        logger.info(f"Deleted {len(deleted_blobs)} documents from GCS.")
 
-    return {"message": "All documents and vector DB deleted.", "deleted_files": deleted}
+        # Ensure vector store blobs are also deleted from GCS
+        for vs_blob_name in [GCS_INDEX_BLOB_NAME, GCS_METADATA_BLOB_NAME]:
+            vs_blob = bucket.blob(vs_blob_name)
+            if vs_blob.exists():
+                vs_blob.delete()
+                deleted_blobs.append(vs_blob_name)
+                logger.info(f"Deleted vector store component from GCS: {vs_blob_name}")
 
-def sanitize_filename(filename: str) -> str:
-    # Remove path traversal and keep only safe characters
-    filename = os.path.basename(filename)
-    filename = re.sub(r'[^a-zA-Z0-9_\-.]', '_', filename)
-    return filename
+    except Exception as e:
+        logger.error(f"Error deleting GCS documents during reset: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to delete all documents from cloud storage.")
 
+    return {"message": "All documents and vector DB deleted.", "deleted_files": deleted_blobs}
+
+@app.get("/chunks", summary="Get all chunks and their metadata")
+def get_all_chunks():
+    """
+    Returns all chunks and their metadata as a JSON array.
+    Each item contains: id, filename, chunk
+    """
+    results = []
+    # Iterate over the in-memory metadata and chunks lists
+    for i, meta_item in enumerate(metadata):
+        # Ensure 'id' and 'filename' exist in metadata, and 'chunks' has the corresponding index
+        chunk_id = meta_item.get("id")
+        filename = meta_item.get("filename")
+        if chunk_id is not None and filename is not None and i < len(chunks):
+            results.append({
+                "id": chunk_id,
+                "filename": filename,
+                "chunk": chunks[i]
+            })
+    return results
+
+# --- Helper Functions ---
+
+async def fetch_html(url: str) -> str:
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36"
+        )
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            response = await client.get(url, headers=headers)
+            response.raise_for_status()
+            return response.text
+    except httpx.TimeoutException:
+        logger.error(f"Timeout while fetching URL: {url}")
+        raise HTTPException(status_code=408, detail="Timeout while fetching the URL.")
+    except httpx.RequestError as e:
+        logger.error(f"Network error: {e}")
+        raise HTTPException(status_code=400, detail=f"Request error: {e}")
+    except httpx.HTTPStatusError as e:
+        logger.error(f"HTTP error {e.response.status_code} while fetching {url}")
+        raise HTTPException(status_code=e.response.status_code, detail="Bad response from server.")
+
+def fallback_metadata(html: str) -> dict:
+    """Fallback parser using BeautifulSoup if Trafilatura doesn't provide full metadata"""
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.string.strip() if soup.title and soup.title.string else None
+    
+    # Attempt to extract author from common meta tags or bylines
+    author = None
+    author_meta = soup.find('meta', attrs={'name': ['author', 'citation_author']})
+    if author_meta and author_meta.get('content'):
+        author = author_meta['content']
+    elif soup.find(class_=re.compile(r'author|byline', re.I)):
+        author_tag = soup.find(class_=re.compile(r'author|byline', re.I))
+        if author_tag and author_tag.get_text(strip=True):
+            author = author_tag.get_text(strip=True)
+
+    # Attempt to extract date from common meta tags or time elements
+    date = None
+    date_meta = soup.find('meta', attrs={'property': 'article:published_time'}) or \
+                soup.find('meta', attrs={'name': 'date'}) or \
+                soup.find('meta', attrs={'itemprop': 'datePublished'})
+    if date_meta and date_meta.get('content'):
+        date = date_meta['content']
+    elif soup.find('time') and soup.find('time').get('datetime'):
+        date = soup.find('time')['datetime']
+
+    return {
+        "title": title,
+        "author": author,
+        "date": date,
+    }
+
+config = use_config()
+config.set("DEFAULT", "EXTRACTION_TIMEOUT", "15")
+
+@app.post("/crawl", response_model=CrawlResponse, summary="Extract clean content from a URL and index it")
+async def crawl_and_extract(request: CrawlRequest = Body(...)):
+    url = str(request.url)
+    logger.info(f"Received crawl request: {url}")
+
+    html = await fetch_html(url)
+
+    if not html.strip():
+        logger.warning("Empty HTML received")
+        raise HTTPException(status_code=404, detail="No HTML content found at the URL.")
+
+    extracted = extract(
+        html,
+        include_comments=True,
+        include_tables=True,
+        output_format='json',
+        config=config
+    )
+
+    if not extracted:
+        logger.warning(f"Trafilatura extraction failed for: {url}")
+        raise HTTPException(status_code=422, detail="Failed to extract main content.")
+
+    try:
+        data = json.loads(extracted)
+    except json.JSONDecodeError:
+        logger.error("JSON decoding error from Trafilatura output")
+        raise HTTPException(status_code=500, detail="Failed to parse extracted content.")
+
+    text = data.get("text")
+    if not text:
+        raise HTTPException(status_code=422, detail="No readable text found from the URL.")
+
+    # Use fallback metadata if missing from trafilatura's output
+    fallback_data = fallback_metadata(html)
+    data["title"] = data.get("title") or fallback_data.get("title")
+    data["author"] = data.get("author") or fallback_data.get("author")
+    data["date"] = data.get("date") or fallback_data.get("date")
+    # data["raw_text"] = data.get("raw_text") # Trafilatura usually provides this
+    # data["source"] = data.get("source") # Trafilatura usually provides this
+
+    # --- Chunking and Embedding ---
+    text_chunks = chunk_text(text)
+    if not text_chunks:
+        raise HTTPException(status_code=400, detail="Failed to create text chunks from crawled content.")
+
+    new_embeddings = await get_embeddings(text_chunks)
+    if new_embeddings.size == 0:
+        raise HTTPException(status_code=500, detail="Failed to generate embeddings from crawled content.")
+
+    # Generate sanitized filename from URL's hostname and a UUID for uniqueness
+    parsed = urlparse(url)
+    # Ensure hostname is clean for filename, replace dots with underscores
+    clean_hostname = re.sub(r'[^a-zA-Z0-9_\-]', '_', parsed.hostname or "unknown_host")
+    sanitized_filename = f"crawled_{clean_hostname}_{uuid4().hex[:8]}.html"
+
+    # Check for duplicate sanitized filename (highly unlikely with UUID, but good practice)
+    if any(meta.get('filename') == sanitized_filename for meta in metadata):
+        # If by some cosmic chance, retry with a new UUID or add a timestamp
+        sanitized_filename = f"crawled_{clean_hostname}_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:4]}.html"
+
+
+    start_index = len(chunks)
+    ids_to_add = np.arange(start_index, start_index + len(text_chunks)).astype('int64')
+    faiss_index.add_with_ids(new_embeddings, ids_to_add)  # type: ignore
+
+    for i, chunk in enumerate(text_chunks):
+        chunk_id = start_index + i
+        chunks.append(chunk)
+        metadata.append({"id": chunk_id, "filename": sanitized_filename, "source_url": url})
+
+    save_vector_db_to_gcs()
+
+    with tempfile.NamedTemporaryFile(suffix=".html", delete=False) as tmp_html_file:
+        tmp_html_file.write(html.encode('utf-8'))
+        temp_html_path = Path(tmp_html_file.name)
+
+    client = get_gcs_client()
+    bucket = client.bucket(GCS_BUCKET_NAME)
+    blob = bucket.blob(f"{GCS_DOCS_PREFIX}{sanitized_filename}")
+    blob.upload_from_filename(str(temp_html_path))
+    logger.info(f"Uploaded raw crawled HTML to gs://{GCS_BUCKET_NAME}/{blob.name}")
+    os.remove(temp_html_path)
+
+    return CrawlResponse(
+        url=request.url,
+        title=data.get("title"),
+        author=data.get("author"),
+        date=data.get("date"),
+        hostname=parsed.hostname,
+        main_text=text,
+        comments=data.get("comments"),
+        raw_text=data.get("raw_text"),
+        source=data.get("source")     
+    )

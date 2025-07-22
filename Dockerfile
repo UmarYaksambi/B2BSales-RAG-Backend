@@ -28,5 +28,8 @@ RUN pip install --no-cache-dir python-multipart
 # Copy application code into the container
 COPY . .
 
-# Command to run the FastAPI application using uvicorn
-CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port $PORT"]
+# Document the port the container listens on
+EXPOSE 8080
+
+# Run the FastAPI app using uvicorn, hardcoding port 8080 (Cloud Run default)
+CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}"]
