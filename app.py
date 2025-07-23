@@ -298,7 +298,7 @@ class AskResponse(BaseModel):
     answer: str
     question: str
     sources: List[dict]
-    follow_up_questions: List[str] = Field(default_factory=list, alias="client_followups")
+    client_followups: List[str] = Field(default_factory=list)
     sales_followups: List[str] = Field(default_factory=list)
 
 class CrawlRequest(BaseModel):
@@ -390,7 +390,7 @@ async def query_groq(messages: List[dict]) -> str:
             response = await client.post(
                 GROQ_API_URL,
                 headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.2, "max_tokens": 300}
+                json={"model": GROQ_MODEL, "messages": messages, "temperature": 0.2, "max_tokens": 800}
             )
             logger.info(f"Groq API response status: {response.status_code}")
             logger.info(f"Groq API response body: {response.text}")
@@ -615,7 +615,6 @@ async def ask_question(request: AskRequest):
     for i, chunk_id in enumerate(labels[0]):
         if chunk_id != -1 and distances[0][i] > 0.3:
             relevant_chunks.append(chunks[chunk_id])
-            # Ensure filename exists in metadata before adding to sources
             if 'filename' in metadata[chunk_id]:
                 sources.add(metadata[chunk_id]["filename"])
 
@@ -665,45 +664,47 @@ Client Follow-up Questions:
 
         raw_response = await query_groq(messages)
 
-        # --- Parse follow-up questions ---
-        # Extract answer section
-        answer_parts = re.split(r"(?i)sales follow[- ]?up questions[:\-]?", raw_response, 1)
-        clean_answer = answer_parts[0].replace("Answer:", "").strip() if answer_parts else raw_response.strip()
+        # Clean answer extraction
+        answer_match = re.split(r"(?i)\n\s*sales follow[- ]?up questions[:\-]?\s*\n", raw_response)
+        clean_answer = answer_match[0].strip() if answer_match else raw_response.strip()
 
         # Extract sales follow-ups
-        sales_match = re.search(r"(?i)sales follow[- ]?up questions[:\-]?\s*(.*?)(?:(?:client follow[- ]?up questions[:\-]?)|$)", raw_response, re.DOTALL)
+        sales_followups = []
+        client_followups = []
+
+        sales_match = re.search(
+            r"(?i)sales follow[- ]?up questions[:\-]?\s*(.*?)(?:(?:client follow[- ]?up questions[:\-]?)|$)",
+            raw_response,
+            re.DOTALL
+        )
         if sales_match:
             sales_lines = sales_match.group(1).strip().splitlines()
-            sales_followups_list = [line.strip(" -•*1234567890.").strip() for line in sales_lines if line.strip()]
+            sales_followups = [line.strip(" -•1234567890.").strip() for line in sales_lines if line.strip()]
 
         # Extract client follow-ups
-        client_match = re.search(r"(?i)client follow[- ]?up questions[:\-]?\s*(.*)", raw_response, re.DOTALL)
+        client_match = re.search(
+            r"(?i)client follow[- ]?up questions[:\-]?\s*(.*)", raw_response, re.DOTALL
+        )
         if client_match:
             client_lines = client_match.group(1).strip().splitlines()
-            client_followups_list = [line.strip(" -•*1234567890.").strip() for line in client_lines if line.strip()]
+            client_followups = [line.strip(" -•1234567890.").strip() for line in client_lines if line.strip()]
 
         # Limit to 3 each
-        sales_followups_list = sales_followups_list[:3]
-        client_followups_list = client_followups_list[:3]
-
-        # Golden question logic for client followups
-        golden, others = find_golden_questions(client_followups_list, QUESTION_BANK)
-        ordered_client_followups = golden + [q for q in others if q not in golden]
-    else:
-        ordered_client_followups = []
+        sales_followups = sales_followups[:3]
+        client_followups = client_followups[:3]
 
     return AskResponse(
         answer=clean_answer,
         question=question,
         sources=[
-            {
-                "filename": fname,
-                "url": f"{BASE_URL}/download/{quote(fname)}"
-            }
-            for fname in sources
+        {
+            "filename": fname,
+            "url": f"{BASE_URL}/download/{quote(fname)}"        
+        }
+        for fname in sources
         ],
-        client_followups=ordered_client_followups, # Uses alias
-        sales_followups=sales_followups_list
+        client_followups=client_followups,
+        sales_followups=sales_followups
     )
 
 @app.post("/getQuestions", response_model=GetQuestionsResponse, summary="Generate relevant questions from a transcript")
@@ -1081,3 +1082,56 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
         raw_text=data.get("raw_text"),
         source=data.get("source")
     )
+
+@app.delete("/website/{website}", summary="Delete a Website's Embeddings")
+async def delete_website(website: str):
+    """
+    Finds and deletes all chunks, embeddings, and the source document
+    associated with a specific crawled website URL.
+    """
+    try:
+        # Find all metadata entries that match the source URL.
+        website_metadata_entries = [
+            meta for meta in metadata if meta.get('source_url') == website
+        ]
+
+        if not website_metadata_entries:
+            raise HTTPException(status_code=404, detail=f"Website '{website}' not found.")
+
+        ids_to_remove = np.array([meta['id'] for meta in website_metadata_entries if 'id' in meta], dtype='int64')
+        filenames_to_delete = {meta['filename'] for meta in website_metadata_entries if 'filename' in meta}
+
+        if ids_to_remove.size > 0 and faiss_index is not None:
+            faiss_index.remove_ids(ids_to_remove)
+            logger.info(f"Removed {ids_to_remove.size} vectors from FAISS index for website '{website}'.")
+
+        ids_to_remove_set = set(ids_to_remove)
+        new_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i].get('id') not in ids_to_remove_set]
+        new_metadata = [meta for meta in metadata if meta.get('id') not in ids_to_remove_set]
+
+        chunks[:] = new_chunks
+        metadata[:] = new_metadata
+
+        save_vector_db_to_gcs()
+
+        try:
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            for fname in filenames_to_delete:
+                blob_path = f"{GCS_DOCS_PREFIX}{fname}"
+                blob = bucket.blob(blob_path)
+                if blob.exists():
+                    blob.delete()
+                    logger.info(f"Deleted original crawled document from GCS: {blob_path}")
+        except Exception as e:
+            # Log the error but don't block the success response, as the core data is deleted.
+            logger.error(f"Failed to delete one or more source documents from GCS: {e}")
+
+
+        return {"message": f"Website '{website}' and its associated data have been successfully deleted. Remaining chunks: {len(chunks)}"}
+    except HTTPException as e:
+        logger.error(f"HTTP exception during website deletion: {e.detail}")
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error during website deletion: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred during website deletion.")
