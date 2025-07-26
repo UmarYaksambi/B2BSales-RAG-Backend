@@ -315,6 +315,10 @@ class CrawlResponse(BaseModel):
     raw_text: str | None = None
     source: str | None = None
 
+class WebsiteURLResponse(BaseModel):
+    source_url: HttpUrl
+    filename: str
+
 class TranscriptEntry(BaseModel):
     speaker: Optional[str] = None
     text: str
@@ -782,22 +786,19 @@ async def delete_document(filename: str):
         ids_to_remove = np.array([meta['id'] for meta in document_metadata_entries if 'id' in meta], dtype='int64')
 
         if ids_to_remove.size > 0 and faiss_index is not None:
-            # Check if IDs exist in the index before attempting removal
-            existing_ids_in_index = set(faiss_index.get_ids()) # type: ignore
-            actual_ids_to_remove = np.array([id_val for id_val in ids_to_remove if id_val in existing_ids_in_index], dtype='int64')
-
-            if actual_ids_to_remove.size > 0:
-                faiss_index.remove_ids(actual_ids_to_remove)
-                logger.info(f"Removed {actual_ids_to_remove.size} vectors from FAISS index for document '{sanitized_filename}'.")
+            # remove_ids returns the number of vectors removed.
+            # It is not an error to remove non-existent IDs.
+            num_removed = faiss_index.remove_ids(ids_to_remove)
+            if num_removed > 0:
+                logger.info(f"Removed {num_removed} vectors from FAISS index for document '{sanitized_filename}'.")
             else:
-                logger.info(f"No corresponding IDs found in FAISS index for document '{sanitized_filename}'.")
+                logger.warning(f"Attempted to remove vectors for '{sanitized_filename}', but no matching vectors were found in the index.")
 
         # Rebuild chunks and metadata lists, excluding the deleted document's data
-        new_chunks, new_metadata = [], []
-        for i in range(len(chunks)):
-            if metadata[i].get('filename') != sanitized_filename:
-                new_chunks.append(chunks[i])
-                new_metadata.append(metadata[i])
+        ids_to_remove_set = set(ids_to_remove)
+        new_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i].get('id') not in ids_to_remove_set]
+        new_metadata = [meta for meta in metadata if meta.get('id') not in ids_to_remove_set]
+
 
         # Update global lists
         chunks[:] = new_chunks
@@ -1083,27 +1084,48 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
         source=data.get("source")
     )
 
+@app.get("/website/url/{identifier}", response_model=WebsiteURLResponse, summary="Get the original source URL for a crawled document")
+def get_website_url(identifier: str):
+    """
+    Retrieves the original source URL for a crawled document by its filename or the URL itself.
+    """
+    # Search through the metadata for a match on either filename or source_url
+    for meta in metadata:
+        is_match = (meta.get('filename') == identifier) or (meta.get('source_url') == identifier)
+        if is_match:
+            source_url = meta.get('source_url')
+            filename = meta.get('filename')
+            if source_url and filename:
+                 # Found a matching entry, return the source URL and filename
+                return WebsiteURLResponse(source_url=source_url, filename=filename)
+
+    # If the loop completes without finding a match, raise a 404 error
+    raise HTTPException(status_code=404, detail=f"No source URL found for identifier '{identifier}'.")
+
 @app.delete("/website/{website}", summary="Delete a Website's Embeddings")
 async def delete_website(website: str):
     """
     Finds and deletes all chunks, embeddings, and the source document
-    associated with a specific crawled website URL.
+    associated with a specific crawled website URL or its generated filename.
     """
     try:
-        # Find all metadata entries that match the source URL.
         website_metadata_entries = [
-            meta for meta in metadata if meta.get('source_url') == website
+            meta for meta in metadata
+            if meta.get('source_url') == website or meta.get('filename') == website
         ]
 
         if not website_metadata_entries:
-            raise HTTPException(status_code=404, detail=f"Website '{website}' not found.")
+            raise HTTPException(status_code=404, detail=f"Website or document '{website}' not found.")
 
         ids_to_remove = np.array([meta['id'] for meta in website_metadata_entries if 'id' in meta], dtype='int64')
         filenames_to_delete = {meta['filename'] for meta in website_metadata_entries if 'filename' in meta}
 
         if ids_to_remove.size > 0 and faiss_index is not None:
-            faiss_index.remove_ids(ids_to_remove)
-            logger.info(f"Removed {ids_to_remove.size} vectors from FAISS index for website '{website}'.")
+            num_removed = faiss_index.remove_ids(ids_to_remove)
+            if num_removed > 0:
+                logger.info(f"Removed {num_removed} vectors from FAISS index for '{website}'.")
+            else:
+                logger.warning(f"Attempted to remove vectors for '{website}', but no matching vectors were found in the index.")
 
         ids_to_remove_set = set(ids_to_remove)
         new_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i].get('id') not in ids_to_remove_set]
@@ -1124,11 +1146,10 @@ async def delete_website(website: str):
                     blob.delete()
                     logger.info(f"Deleted original crawled document from GCS: {blob_path}")
         except Exception as e:
-            # Log the error but don't block the success response, as the core data is deleted.
             logger.error(f"Failed to delete one or more source documents from GCS: {e}")
 
 
-        return {"message": f"Website '{website}' and its associated data have been successfully deleted. Remaining chunks: {len(chunks)}"}
+        return {"message": f"Data for '{website}' has been successfully deleted. Remaining chunks: {len(chunks)}"}
     except HTTPException as e:
         logger.error(f"HTTP exception during website deletion: {e.detail}")
         raise
