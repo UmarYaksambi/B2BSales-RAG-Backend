@@ -1,6 +1,6 @@
 fastapi
 uvicorn[standard]
-httpx
+httpx[http2]==0.27.0
 pydantic
 google-cloud-storage
 google-api-core
@@ -21,3 +21,11 @@ PyMuPDF
 torch
 transformers
 lxml-html-clean
+openai
+langchain
+langchain_groq
+langchain_openai
+neo4j
+cohere
+aiofiles
+PyPDF2

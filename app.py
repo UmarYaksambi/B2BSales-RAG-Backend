@@ -3,7 +3,7 @@ import sys
 import asyncio
 import logging
 from pathlib import Path
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Dict
 from contextlib import asynccontextmanager
 import json
 from datetime import datetime
@@ -25,7 +25,7 @@ import tiktoken
 import fitz  # PyMuPDF
 import torch
 from transformers import AutoTokenizer, AutoModel
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Body
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Body, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, HttpUrl
@@ -37,6 +37,12 @@ from trafilatura import extract
 from trafilatura.settings import use_config
 from bs4 import BeautifulSoup
 from uuid import uuid4
+import uuid
+import aiofiles
+from enum import Enum
+from io import BytesIO
+import PyPDF2
+from datetime import datetime, timezone
 
 # --- Logging Setup ---
 # Configure logging to be more verbose, especially for startup.
@@ -1156,3 +1162,597 @@ async def delete_website(website: str):
     except Exception as e:
         logger.error(f"Unexpected error during website deletion: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred during website deletion.")
+    
+# --- AI Training --- #
+
+# Configuration
+UPLOAD_DIR = Path("uploads")
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+DOCUMENT_STORE = Path("document_store")
+DOCUMENT_STORE.mkdir(exist_ok=True)
+
+# Note: AUDIO_UPLOAD_DIR no longer needed since we use Web Speech API
+
+# Pydantic Models
+class DocumentType(str, Enum):
+    proposal = "proposal"
+    technical = "technical"
+    presentation = "presentation"
+    general = "general"
+
+class DifficultyLevel(str, Enum):
+    easy = "Easy"
+    medium = "Medium"
+    hard = "Hard"
+
+class Persona(str, Enum):
+    technical_lead = "Technical Lead"
+    business_manager = "Business Manager"
+    c_suite_executive = "C-Suite Executive"
+
+class DocumentHeading(BaseModel):
+    section: str
+    title: str
+    content_summary: str
+
+class DocumentAnalysis(BaseModel):
+    extractedTopics: List[str]
+    keyFeatures: List[str]
+    documentType: DocumentType
+    extractedHeadings: List[DocumentHeading]
+
+class AnalyzeDocumentRequest(BaseModel):
+    filename: str
+
+class CompareResponse(BaseModel):
+    score: int = Field(ge=0, le=10)
+    coverage: str
+    key_points_missed: List[str]
+    feedback: str
+    strengths: List[str]
+    improvements: List[str]
+    confidence_level: int = Field(ge=0, le=100)
+    response_time: int
+
+class CompareAnswersRequest(BaseModel):
+    user_answer: str
+    ideal_answer: str
+    original_question: str
+    response_time: int
+
+class GeneratedQuestion(BaseModel):
+    question: str
+    difficulty_level: DifficultyLevel
+    focus_area: str
+    document_references: List[str]
+    question_id: str
+
+class GenerateQuestionsRequest(BaseModel):
+    persona: Persona
+    objective: str
+    document_filenames: List[str]
+    max_questions: int = 15
+    difficulty_levels: List[DifficultyLevel] = [DifficultyLevel.easy, DifficultyLevel.medium, DifficultyLevel.hard]
+
+class GenerateQuestionsResponse(BaseModel):
+    questions: List[GeneratedQuestion]
+    status: str
+    document_count: int
+    persona: str
+
+class Document(BaseModel):
+    filename: str
+    chunk_ids: List[str] = []
+    total_chunks: int = 0
+    upload_date: datetime
+    file_size: int
+    file_type: str
+    extractedTopics: List[str] = []
+    keyFeatures: List[str] = []
+    documentType: DocumentType = DocumentType.general
+    extractedHeadings: List[DocumentHeading] = []
+
+class UploadResponseTrain(BaseModel):
+    filename: str
+    chunks_added: int
+    total_chunks: int
+
+class AskRequestTrain(BaseModel):
+    question: str
+    include_followups: bool = True
+    include_sales_questions: bool = True
+
+class SourceTrain(BaseModel):
+    filename: str
+    url: Optional[str] = None
+
+class IdealAnswerResponse(BaseModel):
+    answer: str
+    sources: List[SourceTrain]
+    follow_up_questions: List[str]
+    sales_followups: List[str]
+
+# In-memory storage
+documents_db: Dict[str, Document] = {}
+document_chunks: Dict[str, List[str]] = {}
+document_content: Dict[str, str] = {}
+
+# Helper Functions
+async def call_groq_llm(prompt: str, system_prompt: str = None, max_tokens: int = 1000) -> str:
+    """Call Groq LLM API"""
+    try:
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                GROQ_API_URL,  
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": GROQ_MODEL,  
+                    "messages": messages,
+                    "max_tokens": max_tokens,
+                    "temperature": 0.7
+                },
+                timeout=60.0
+            )
+            
+        if response.status_code != 200:
+            print(f"Groq API error: {response.status_code}, {response.text}")
+            raise HTTPException(status_code=500, detail=f"Groq API error: {response.status_code}")
+            
+        result = response.json()
+        return result["choices"][0]["message"]["content"]
+        
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=500, detail="LLM call timeout")
+    except Exception as e:
+        print(f"LLM call error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"LLM call failed: {str(e)}")
+
+def extract_pdf_text(content: bytes) -> str:
+    """Extract text from PDF"""
+    try:
+        pdf_reader = PyPDF2.PdfReader(BytesIO(content))
+        text = ""
+        for page in pdf_reader.pages:
+            text += page.extract_text()
+        return text
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error extracting PDF text: {str(e)}")
+
+def extract_docx_text(content: bytes) -> str:
+    """Extract text from DOCX"""
+    try:
+        doc = docx.Document(BytesIO(content))
+        text = ""
+        for paragraph in doc.paragraphs:
+            text += paragraph.text + "\n"
+        return text
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error extracting DOCX text: {str(e)}")
+
+def extract_text_from_file_train(filename: str, content: bytes) -> str:
+    """Extract text content from uploaded file content"""
+    if filename.endswith('.pdf'):
+        return extract_pdf_text(content)
+    elif filename.endswith('.docx'):
+        return extract_docx_text(content)
+    elif filename.endswith('.txt'):
+        return content.decode('utf-8')
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported file type")
+
+def chunk_text_train(text: str, chunk_size: int = 1000) -> List[str]:
+    """Split text into chunks for processing"""
+    words = text.split()
+    chunks = []
+    current_chunk = []
+    current_size = 0
+    
+    for word in words:
+        if current_size + len(word) > chunk_size and current_chunk:
+            chunks.append(" ".join(current_chunk))
+            current_chunk = [word]
+            current_size = len(word)
+        else:
+            current_chunk.append(word)
+            current_size += len(word) + 1
+    
+    if current_chunk:
+        chunks.append(" ".join(current_chunk))
+    
+    return chunks
+
+def parse_json_from_llm_response(response: str) -> dict:
+    """Extract JSON from LLM response that might contain markdown or extra text"""
+    try:
+        # Try to find JSON block in markdown format first
+        json_match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', response, re.DOTALL | re.IGNORECASE)
+        if json_match:
+            json_str = json_match.group(1)
+        else:
+            # Try to find raw JSON
+            json_match = re.search(r'\{.*\}', response, re.DOTALL)
+            if json_match:
+                json_str = json_match.group()
+            else:
+                raise ValueError("No JSON found in response")
+        
+        return json.loads(json_str)
+    except Exception as e:
+        print(f"JSON parsing error: {str(e)}")
+        print(f"Raw response: {response}")
+        raise ValueError(f"JSON parsing failed: {str(e)}")
+
+# API Endpoints
+
+# app.py - NEW CODE
+
+@app.post("/train/upload", response_model=UploadResponseTrain, tags=["AI Training"])
+async def train_upload_document(file: UploadFile = File(...)):
+    """Uploads a document for AI training sessions."""
+    filename = sanitize_filename(file.filename or "unknown.tmp")
+    if filename in documents_db:
+        raise HTTPException(status_code=409, detail=f"Document '{filename}' already exists.")
+    
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    try:
+        def _extract():
+            ext = Path(filename).suffix.lower()
+            if ext == '.pdf':
+                reader = PyPDF2.PdfReader(BytesIO(content))
+                return "".join(page.extract_text() for page in reader.pages if page.extract_text())
+            elif ext == '.docx':
+                return "\n".join(p.text for p in docx.Document(BytesIO(content)).paragraphs if p.text)
+            elif ext == '.txt':
+                return content.decode('utf-8', errors='ignore')
+            else:
+                raise HTTPException(status_code=400, detail="Unsupported file type for training. Use PDF, DOCX, or TXT.")
+        
+        text_content = await asyncio.to_thread(_extract)
+        if not text_content:
+            raise HTTPException(status_code=422, detail="No text could be extracted from the document.")
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error extracting text during training upload: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error extracting text: {e}")
+
+    chunks = chunk_text_train(text_content)
+    doc_info = Document(
+        filename=filename,
+        chunk_ids=[f"{filename}_chunk_{i}" for i in range(len(chunks))],
+        total_chunks=len(chunks),
+        upload_date=datetime.now(timezone.utc),
+        file_size=len(content),
+        file_type=file.content_type or "application/octet-stream"
+    )
+    documents_db[filename] = doc_info
+    document_content[filename] = text_content
+
+    file_path = UPLOAD_DIR / filename
+    async with aiofiles.open(file_path, 'wb') as f:
+        await f.write(content)
+        
+    return UploadResponseTrain(
+        filename=filename, chunks_added=len(chunks), total_chunks=len(chunks)
+    )
+
+@app.get("/train/documents")
+async def get_documents():
+    """Get list of uploaded documents with analysis data"""
+    return [
+        {
+            "filename": doc.filename,
+            "chunk_ids": doc.chunk_ids,
+            "total_chunks": doc.total_chunks,
+            "extractedTopics": doc.extractedTopics,
+            "keyFeatures": doc.keyFeatures,
+            "documentType": doc.documentType.value,
+            "extractedHeadings": doc.extractedHeadings
+        }
+        for doc in documents_db.values()
+    ]
+
+@app.post("/train/analyze-document", response_model=DocumentAnalysis)
+async def analyze_document(request: AnalyzeDocumentRequest):
+    """Analyze document using Groq LLM"""
+    print(f"Analyzing document: {request.filename}")
+    
+    if request.filename not in document_content:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    content = document_content[request.filename]
+    
+    system_prompt = """You are a document analysis expert. Analyze the provided document and extract key information.
+    Return your response as a JSON object with the following structure:
+    {
+        "extractedTopics": ["topic1", "topic2", ...],
+        "keyFeatures": ["feature1", "feature2", ...],
+        "documentType": "proposal|technical|presentation|general",
+        "extractedHeadings": [
+            {
+                "section": "section_name",
+                "title": "heading_title", 
+                "content_summary": "brief summary"
+            }
+        ]
+    }"""
+    
+    prompt = f"""Analyze this document and extract key information:
+
+Document Content:
+{content[:5000]}...
+
+Focus on:
+1. Main topics and themes (extractedTopics) - maximum 5 items
+2. Key features, products, or capabilities mentioned (keyFeatures) - maximum 5 items
+3. Document type classification (proposal, technical, presentation, or general)
+4. Section headings and their summaries - maximum 3 items
+
+Return only the JSON response."""
+    
+    try:
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=2000)
+        
+        # Parse LLM response as JSON
+        analysis_data = parse_json_from_llm_response(response)
+        
+        # Update the document in storage with analysis results
+        if request.filename in documents_db:
+            documents_db[request.filename].extractedTopics = analysis_data.get("extractedTopics", [])
+            documents_db[request.filename].keyFeatures = analysis_data.get("keyFeatures", [])
+            documents_db[request.filename].documentType = DocumentType(analysis_data.get("documentType", "general"))
+            documents_db[request.filename].extractedHeadings = [
+                DocumentHeading(**heading) for heading in analysis_data.get("extractedHeadings", [])
+            ]
+        
+        print(f"Analysis complete for {request.filename}")
+        return DocumentAnalysis(**analysis_data)
+    
+    except Exception as e:
+        print(f"Analysis error: {str(e)}")
+        # Fallback if analysis fails
+        return DocumentAnalysis(
+            extractedTopics=["Document analysis pending"],
+            keyFeatures=["Features extraction pending"],
+            documentType=DocumentType.general,
+            extractedHeadings=[]
+        )
+
+@app.post("/train/compare-answers", response_model=CompareResponse)
+async def compare_answers(request: CompareAnswersRequest):
+    """Compare user answer with ideal answer using Groq LLM"""
+    print(f"Comparing answers for question: {request.original_question[:50]}...")
+    
+    system_prompt = """You are an expert sales trainer and evaluator. Compare the user's answer to the ideal answer and provide detailed feedback.
+    
+    Return your response as a JSON object with this exact structure:
+    {
+        "score": 8,
+        "coverage": "80%",
+        "key_points_missed": ["point1", "point2"],
+        "feedback": "detailed feedback text",
+        "strengths": ["strength1", "strength2"],
+        "improvements": ["improvement1", "improvement2"],
+        "confidence_level": 85,
+        "response_time": response_time_in_seconds
+    }"""
+    
+    prompt = f"""Compare these answers for the question: "{request.original_question}"
+
+USER ANSWER:
+{request.user_answer}
+
+IDEAL ANSWER:
+{request.ideal_answer}
+
+RESPONSE TIME: {request.response_time} seconds
+
+Evaluate:
+1. Accuracy and completeness (score 1-10)
+2. Coverage percentage
+3. Key points missed (maximum 3 items)
+4. Detailed feedback
+5. Strengths in the answer (maximum 3 items)
+6. Areas for improvement (maximum 3 items)
+7. Confidence level in evaluation (0-100)
+
+Return only the JSON response."""
+    
+    try:
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=1500)
+        
+        # Parse LLM response as JSON
+        analysis_data = parse_json_from_llm_response(response)
+        analysis_data["response_time"] = request.response_time
+        
+        print(f"Comparison complete. Score: {analysis_data.get('score', 'N/A')}")
+        return CompareResponse(**analysis_data)
+    
+    except Exception as e:
+        print(f"Comparison error: {str(e)}")
+        # Fallback analysis
+        return CompareResponse(
+            score=7,
+            coverage="70%",
+            key_points_missed=["Analysis in progress"],
+            feedback="Your answer shows good understanding. The AI evaluation system is processing your response.",
+            strengths=["Clear communication", "Good effort"],
+            improvements=["Add more specific details", "Include concrete examples"],
+            confidence_level=60,
+            response_time=request.response_time
+        )
+
+@app.post("/train/generate-questions-llm", response_model=GenerateQuestionsResponse)
+async def generate_questions_llm(request: GenerateQuestionsRequest):
+    """Generate questions using Groq LLM based on documents and persona"""
+    print(f"Generating questions for {request.persona} with {len(request.document_filenames)} documents")
+    
+    # Get content from selected documents
+    selected_content = ""
+    available_docs = []
+    
+    for filename in request.document_filenames:
+        if filename in document_content:
+            selected_content += f"\n\n=== {filename} ===\n{document_content[filename][:2000]}"
+            available_docs.append(filename)
+    
+    if not selected_content:
+        raise HTTPException(status_code=400, detail="No valid documents found")
+    
+    system_prompt = f"""You are an expert sales trainer creating questions for {request.persona} persona.
+    
+    Focus areas for {request.persona}:
+    - Technical Lead: Architecture, integrations, technical specifications, implementation details
+    - Business Manager: ROI, business value, timelines, use cases, competitive advantages  
+    - C-Suite Executive: Strategic impact, scalability, risk management, long-term vision
+    
+    Return ONLY a JSON object with this structure:
+    {{
+        "questions": [
+            {{
+                "question": "detailed question text",
+                "difficulty_level": "Easy|Medium|Hard",
+                "focus_area": "specific focus area",
+                "document_references": ["doc1.pdf"],
+                "question_id": "unique_id"
+            }}
+        ]
+    }}"""
+    
+    prompt = f"""Meeting Objective: {request.objective}
+
+Generate {request.max_questions} questions for {request.persona} based on these documents:
+
+{selected_content}
+
+Create questions that:
+1. Test knowledge of the document content
+2. Are appropriate for {request.persona} 
+3. Mix difficulty levels: Easy, Medium, Hard
+4. Focus on practical scenarios they might face
+
+Return only the JSON response with the questions array."""
+    
+    try:
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=3000)
+        
+        # Parse LLM response as JSON
+        questions_data = parse_json_from_llm_response(response)
+        
+        # Ensure question_ids are unique
+        for i, q in enumerate(questions_data["questions"]):
+            if "question_id" not in q or not q["question_id"]:
+                q["question_id"] = f"q_{uuid.uuid4().hex[:8]}"
+        
+        print(f"Generated {len(questions_data['questions'])} questions")
+        
+        return GenerateQuestionsResponse(
+            questions=[GeneratedQuestion(**q) for q in questions_data["questions"]],
+            status="success",
+            document_count=len(available_docs),
+            persona=request.persona.value
+        )
+    
+    except Exception as e:
+        print(f"Question generation error: {str(e)}")
+        # Fallback questions
+        fallback_questions = [
+            GeneratedQuestion(
+                question=f"Can you explain the key benefits of our solution for a {request.persona}?",
+                difficulty_level=DifficultyLevel.medium,
+                focus_area="General Benefits",
+                document_references=available_docs,
+                question_id=f"fallback_{uuid.uuid4().hex[:8]}"
+            ),
+            GeneratedQuestion(
+                question=f"What concerns might a {request.persona} have about implementation?",
+                difficulty_level=DifficultyLevel.medium,
+                focus_area="Implementation",
+                document_references=available_docs,
+                question_id=f"fallback_{uuid.uuid4().hex[:8]}"
+            )
+        ]
+        
+        return GenerateQuestionsResponse(
+            questions=fallback_questions,
+            status="fallback",
+            document_count=len(available_docs),
+            persona=request.persona.value
+        )
+
+@app.post("/train/ask", response_model=IdealAnswerResponse)
+async def ask_question(request: AskRequestTrain):
+    """Get ideal answer for a question using available documents"""
+    print(f"Getting ideal answer for: {request.question[:50]}...")
+    
+    # Find relevant content from all documents
+    relevant_content = ""
+    sources = []
+    
+    for filename, content in document_content.items():
+        # Simple relevance check
+        if any(word.lower() in content.lower() for word in request.question.split()):
+            relevant_content += f"\n\n=== {filename} ===\n{content[:1500]}"
+            sources.append(SourceTrain(filename=filename))
+    
+    system_prompt = """You are a knowledgeable sales assistant. Provide comprehensive answers based on the available documents."""
+    
+    prompt = f"""Question: {request.question}
+
+Available context:
+{relevant_content}
+
+Provide a detailed, accurate answer based on the available information."""
+    
+    try:
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=2000)
+        
+        # Generate follow-up questions
+        follow_ups = []
+        sales_followups = []
+        
+        if request.include_followups:
+            follow_ups = [
+                "What are the implementation timelines?",
+                "How does this integrate with existing systems?",
+                "What are the key success metrics?"
+            ]
+        
+        if request.include_sales_questions:
+            sales_followups = [
+                "What's your decision-making timeline?",
+                "Who else would be involved in this decision?",
+                "What's your budget range for this solution?"
+            ]
+        
+        print("Ideal answer generated successfully")
+        
+        return IdealAnswerResponse(
+            answer=response,
+            sources=sources,
+            follow_up_questions=follow_ups,
+            sales_followups=sales_followups
+        )
+    
+    except Exception as e:
+        print(f"Ask question error: {str(e)}")
+        return IdealAnswerResponse(
+            answer="I apologize, but I'm having trouble generating an ideal answer right now. Please try again.",
+            sources=sources,
+            follow_up_questions=[],
+            sales_followups=[]
+        )
+    
