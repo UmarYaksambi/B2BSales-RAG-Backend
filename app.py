@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import List, Optional, Any, Dict
 from contextlib import asynccontextmanager
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import traceback
 import io
 import tempfile
@@ -43,6 +43,8 @@ from enum import Enum
 from io import BytesIO
 import PyPDF2
 from datetime import datetime, timezone
+from collections import defaultdict, Counter
+import openai
 
 # --- Logging Setup ---
 # Configure logging to be more verbose, especially for startup.
@@ -80,6 +82,7 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"}
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 VEXA_API_BASE_URL = "https://gateway.dev.vexa.ai"
 VEXA_API_KEY = os.getenv("VEXA_API_KEY", "").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 
 if not GROQ_API_KEY:
     logger.warning("GROQ_API_KEY environment variable not set. Chat completions will fail.")
@@ -93,6 +96,7 @@ embedding_tokenizer = None
 embedding_model = None
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 gcs_client = None
+openai_client = None
 
 # --- GCS Client Singleton ---
 def get_gcs_client() -> storage.Client:
@@ -449,7 +453,7 @@ async def vexa_request(method: str, endpoint: str, params=None, json=None):
 
 # --- Vexa API Endpoints ---
 
-@app.post("/vexa/bots", summary="Request a Vexa bot for a meeting")
+@app.post("/vexa/bots", summary="Request a Vexa bot for a meeting", tags=["Vexa"])
 async def vexa_request_bot(payload: dict):
     """
     Proxy to Vexa: Request a transcription bot for a meeting.
@@ -457,51 +461,51 @@ async def vexa_request_bot(payload: dict):
     """
     return await vexa_request("POST", "/bots", json=payload)
 
-@app.get("/vexa/transcripts/{platform}/{meeting_id}", summary="Get real-time meeting transcript from Vexa")
+@app.get("/vexa/transcripts/{platform}/{meeting_id}", summary="Get real-time meeting transcript from Vexa", tags=["Vexa"])
 async def vexa_get_transcript(platform: str, meeting_id: str):
     endpoint = f"/transcripts/{platform}/{meeting_id}"
     return await vexa_request("GET", endpoint)
 
-@app.get("/vexa/bots/status", summary="Get status of running Vexa bots")
+@app.get("/vexa/bots/status", summary="Get status of running Vexa bots", tags=["Vexa"])
 async def vexa_bots_status():
     return await vexa_request("GET", "/bots/status")
 
-@app.put("/vexa/bots/{platform}/{meeting_id}/config", summary="Update Vexa bot configuration")
+@app.put("/vexa/bots/{platform}/{meeting_id}/config", summary="Update Vexa bot configuration", tags=["Vexa"])
 async def vexa_update_bot_config(platform: str, meeting_id: str, payload: dict):
     endpoint = f"/bots/{platform}/{meeting_id}/config"
     return await vexa_request("PUT", endpoint, json=payload)
 
-@app.delete("/vexa/bots/{platform}/{meeting_id}", summary="Stop a Vexa bot")
+@app.delete("/vexa/bots/{platform}/{meeting_id}", summary="Stop a Vexa bot", tags=["Vexa"])
 async def vexa_stop_bot(platform: str, meeting_id: str):
     endpoint = f"/bots/{platform}/{meeting_id}"
     return await vexa_request("DELETE", endpoint)
 
-@app.get("/vexa/meetings", summary="List your Vexa meetings")
+@app.get("/vexa/meetings", summary="List your Vexa meetings", tags=["Vexa"])
 async def vexa_list_meetings():
     return await vexa_request("GET", "/meetings")
 
-@app.patch("/vexa/meetings/{platform}/{meeting_id}", summary="Update Vexa meeting data")
+@app.patch("/vexa/meetings/{platform}/{meeting_id}", summary="Update Vexa meeting data", tags=["Vexa"])
 async def vexa_update_meeting(platform: str, meeting_id: str, payload: dict):
     endpoint = f"/meetings/{platform}/{meeting_id}"
     return await vexa_request("PATCH", endpoint, json=payload)
 
-@app.delete("/vexa/meetings/{platform}/{meeting_id}", summary="Delete Vexa meeting and transcripts")
+@app.delete("/vexa/meetings/{platform}/{meeting_id}", summary="Delete Vexa meeting and transcripts", tags=["Vexa"])
 async def vexa_delete_meeting(platform: str, meeting_id: str):
     endpoint = f"/meetings/{platform}/{meeting_id}"
     return await vexa_request("DELETE", endpoint)
 
-@app.put("/vexa/user/webhook", summary="Set Vexa user webhook URL")
+@app.put("/vexa/user/webhook", summary="Set Vexa user webhook URL", tags=["Vexa"])
 async def vexa_set_webhook(payload: dict):
     endpoint = "/user/webhook"
     return await vexa_request("PUT", endpoint, json=payload)
 
 # --- API Endpoints ---
-@app.get("/", summary="Health Check")
+@app.get("/", summary="Health Check", tags=["System"])
 def read_root():
     """A simple endpoint to confirm the API is running."""
     return {"status": "Sales Assistant API is online and running."}
 
-@app.post("/refresh", summary="Index any new documents from GCS")
+@app.post("/refresh", summary="Index any new documents from GCS", tags=["Document Management"])
 async def refresh_index():
     client = get_gcs_client()
     bucket = client.bucket(GCS_BUCKET_NAME)
@@ -544,7 +548,7 @@ async def refresh_index():
     save_vector_db_to_gcs()
     return {"message": f"Indexed {new_count} new document(s). Total chunks: {len(chunks)}"}
 
-@app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document")
+@app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document", tags=["Search AI"])
 async def upload_file(file: UploadFile = File(...)):
     try:
         filename = file.filename if file.filename is not None else ""
@@ -717,7 +721,7 @@ Client Follow-up Questions:
         sales_followups=sales_followups
     )
 
-@app.post("/getQuestions", response_model=GetQuestionsResponse, summary="Generate relevant questions from a transcript")
+@app.post("/getQuestions", response_model=GetQuestionsResponse, summary="Generate relevant questions from a transcript", tags=["Search AI"])
 async def get_questions(request: GetQuestionsRequest):
     """
     Analyzes the latest part of a meeting transcript and generates relevant questions
@@ -778,7 +782,7 @@ def list_documents():
             docs.setdefault(fname, []).append(chunk_id)
     return [{"filename": fname, "chunk_ids": ids, "total_chunks": len(ids)} for fname, ids in docs.items()]
 
-@app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings")
+@app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings", tags=["Document Management"])
 async def delete_document(filename: str):
     try:
         sanitized_filename = sanitize_filename(filename)
@@ -836,7 +840,7 @@ async def delete_document(filename: str):
         logger.error(f"Unexpected error during deletion: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
-@app.get("/download/{filename}", summary="Download or view a document from GCS")
+@app.get("/download/{filename}", summary="Download or view a document from GCS", tags=["Document Management"])
 async def download_document(filename: str, background_tasks: BackgroundTasks):
     """
     Streams PDF files for in-browser viewing.
@@ -884,7 +888,7 @@ async def download_document(filename: str, background_tasks: BackgroundTasks):
         logger.error(f"Failed to download file {sanitized_filename} from GCS: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to download file from cloud storage.")
 
-@app.delete("/reset", summary="Delete all documents and vector DB")
+@app.delete("/reset", summary="Delete all documents and vector DB", tags=["Document Management"])
 def delete_all_documents():
     initialize_index()
     save_vector_db_to_gcs()
@@ -916,7 +920,7 @@ def delete_all_documents():
 
     return {"message": "All documents and vector DB deleted.", "deleted_files": deleted_blobs}
 
-@app.get("/chunks", summary="Get all chunks and their metadata")
+@app.get("/chunks", summary="Get all chunks and their metadata", tags=["Document Management"])
 def get_all_chunks():
     """
     Returns all chunks and their metadata as a JSON array.
@@ -994,7 +998,7 @@ def fallback_metadata(html: str) -> dict:
 config = use_config()
 config.set("DEFAULT", "EXTRACTION_TIMEOUT", "15")
 
-@app.post("/crawl", response_model=CrawlResponse, summary="Extract clean content from a URL and index it")
+@app.post("/crawl", response_model=CrawlResponse, summary="Extract clean content from a URL and index it", tags=["Website"])
 async def crawl_and_extract(request: CrawlRequest = Body(...)):
     url = str(request.url)
     logger.info(f"Received crawl request: {url}")
@@ -1090,7 +1094,7 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
         source=data.get("source")
     )
 
-@app.get("/website/url/{identifier}", response_model=WebsiteURLResponse, summary="Get the original source URL for a crawled document")
+@app.get("/website/url/{identifier}", response_model=WebsiteURLResponse, summary="Get the original source URL for a crawled document", tags=["Website"])
 def get_website_url(identifier: str):
     """
     Retrieves the original source URL for a crawled document by its filename or the URL itself.
@@ -1108,7 +1112,7 @@ def get_website_url(identifier: str):
     # If the loop completes without finding a match, raise a 404 error
     raise HTTPException(status_code=404, detail=f"No source URL found for identifier '{identifier}'.")
 
-@app.delete("/website/{website}", summary="Delete a Website's Embeddings")
+@app.delete("/website/{website}", summary="Delete a Website's Embeddings", tags=["Website"])
 async def delete_website(website: str):
     """
     Finds and deletes all chunks, embeddings, and the source document
@@ -1449,7 +1453,7 @@ async def train_upload_document(file: UploadFile = File(...)):
         filename=filename, chunks_added=len(chunks), total_chunks=len(chunks)
     )
 
-@app.get("/train/documents")
+@app.get("/train/documents", tags=["AI Training"])
 async def get_documents():
     """Get list of uploaded documents with analysis data"""
     return [
@@ -1465,7 +1469,7 @@ async def get_documents():
         for doc in documents_db.values()
     ]
 
-@app.post("/train/analyze-document", response_model=DocumentAnalysis)
+@app.post("/train/analyze-document", response_model=DocumentAnalysis, tags=["AI Training"])
 async def analyze_document(request: AnalyzeDocumentRequest):
     """Analyze document using Groq LLM"""
     print(f"Analyzing document: {request.filename}")
@@ -1531,7 +1535,7 @@ Return only the JSON response."""
             extractedHeadings=[]
         )
 
-@app.post("/train/compare-answers", response_model=CompareResponse)
+@app.post("/train/compare-answers", response_model=CompareResponse, tags=["AI Training"])
 async def compare_answers(request: CompareAnswersRequest):
     """Compare user answer with ideal answer using Groq LLM"""
     print(f"Comparing answers for question: {request.original_question[:50]}...")
@@ -1595,7 +1599,7 @@ Return only the JSON response."""
             response_time=request.response_time
         )
 
-@app.post("/train/generate-questions-llm", response_model=GenerateQuestionsResponse)
+@app.post("/train/generate-questions-llm", response_model=GenerateQuestionsResponse, tags=["AI Training"])
 async def generate_questions_llm(request: GenerateQuestionsRequest):
     """Generate questions using Groq LLM based on documents and persona"""
     print(f"Generating questions for {request.persona} with {len(request.document_filenames)} documents")
@@ -1693,7 +1697,7 @@ Return only the JSON response with the questions array."""
             persona=request.persona.value
         )
 
-@app.post("/train/ask", response_model=IdealAnswerResponse)
+@app.post("/train/ask", response_model=IdealAnswerResponse, tags=["AI Training"])
 async def ask_question(request: AskRequestTrain):
     """Get ideal answer for a question using available documents"""
     print(f"Getting ideal answer for: {request.question[:50]}...")
@@ -1756,3 +1760,1118 @@ Provide a detailed, accurate answer based on the available information."""
             sales_followups=[]
         )
     
+# --- Sentiment Analysis --- #
+
+# Data Models
+class TranscriptSegment(BaseModel):
+    # ⭐ Make id optional and auto-generate if missing
+    id: Optional[int] = None
+    start: float
+    end: float
+    text: str
+    language: str
+    # ⭐ Make created_at optional since API returns None sometimes
+    created_at: Optional[str] = None
+    speaker: Optional[str] = None
+    absolute_start_time: str
+    absolute_end_time: str
+
+class Transcript(BaseModel):
+    id: int
+    platform: str
+    native_meeting_id: str
+    constructed_meeting_url: str
+    status: str
+    start_time: str
+    end_time: Optional[str]
+    segments: List[TranscriptSegment]
+
+class CriticalAlert(BaseModel):
+    id: str
+    timestamp: str
+    phrase: str
+    severity: str  # "negative_high", "negative_medium", "positive_low"
+    alert_type: str  # "negative" or "positive" 
+    context: str
+    speaker: str
+    acknowledged: bool = False
+    suggestion: str = ""  # 🆕 Now shows directly in alert box, no button needed
+
+class BuyingSignal(BaseModel):
+    phrase: str
+    timestamp: str
+    speaker: str
+    signal_type: str
+    points: int
+    confidence: float
+
+class ActiveObjection(BaseModel):
+    id: str
+    type: str
+    phrase: str
+    timestamp: str
+    speaker: str
+    status: str  # "active" or "resolved"
+    confidence: float
+    context: str
+class ParticipantCard(BaseModel):
+    speaker: str
+    role: str  # "CEO", "CTO", "Manager", "Unknown"
+    status: str  # "champion", "neutral", "skeptical", "blocker"
+    status_color: str  # "green", "yellow", "red"
+    speaking_percentage: float
+    total_words: int
+    buying_signals_count: int
+    concerns_count: int
+    concerns_list: List[str]  # List of actual concern phrases
+    action_needed: str  # Clear action for sales rep
+    last_activity: str  # Timestamp of last speech
+
+class ConversationHealth(BaseModel):
+    overall_score: float  # 0-100
+    health_status: str   # "healthy", "concerning", "critical"
+    risk_factors: List[str]  # List of risk indicators
+    positive_indicators: List[str]  # List of good signs
+    recommendation: str  # What to do next
+    trend: str  # "improving", "declining", "stable"
+
+# 🆕 NEW: Engagement Score Model
+class ParticipantEngagement(BaseModel):
+    speaker: str
+    speaking_time_seconds: float
+    speaking_percentage: float
+    total_words: int
+    segment_count: int
+
+# 🆕 NEW: MEDPIC Progress Model
+class MedpicProgress(BaseModel):
+    metrics: float  # 0-100%
+    economic_buyer: float
+    decision_criteria: float
+    decision_process: float
+    identify_pain: float
+    champion: float
+
+class SentimentAnalysisResponse(BaseModel):
+    critical_alerts: List[CriticalAlert]
+    buying_signals: Dict[str, Any]
+    participant_cards: List[ParticipantCard]  # 🆕 NEW - replaces active_objections
+    conversation_health: ConversationHealth   # 🆕 NEW - overall health score
+    engagement_scores: List[ParticipantEngagement]
+    medpic_progress: MedpicProgress
+    last_updated: str
+
+ROLE_KEYWORDS = {
+    "ceo": ["ceo", "chief executive", "president", "founder"],
+    "cto": ["cto", "chief technology", "tech lead", "technical director"],
+    "cfo": ["cfo", "chief financial", "finance director", "controller"],
+    "manager": ["manager", "director", "head of", "vp", "vice president"],
+    "procurement": ["procurement", "purchasing", "buyer", "sourcing"],
+    # Add more as needed
+}
+
+# Configuration - You can make this configurable via environment variables
+CRITICAL_TRIGGERS = {
+    # ⭐ RED ALERTS (Bad/Negative)
+    "negative_high": [
+        r"\b(end the call|not interested|waste of time|wrong solution|competitor)\b",
+        r"\b(cancel|terminate|stop|abort)\b.*\b(meeting|call|demo)\b",
+        r"\b(completely wrong|totally off|way off base)\b"
+    ],
+    "negative_medium": [
+        r"\b(too expensive|can't afford|over budget|price is high)\b",
+        r"\b(need to think|think about it|discuss internally|talk to team)\b",
+        r"\b(not the right fit|doesn't match|not what we need)\b",
+        r"\b(concerns about|worried about|hesitant)\b"
+    ],
+    # ⭐ GREEN ALERTS (Good/Positive)
+    "positive_low": [
+        r"\b(when do we start|how long does it take|what's the timeline)\b",
+        r"\b(more information|additional details|want to know more)\b",
+        r"\b(tell me more|sounds interesting|looks good)\b",
+        r"\b(next steps|move forward|how do we proceed)\b"
+    ]
+}
+
+BUYING_SIGNAL_PATTERNS = {
+    "pricing": {
+        "patterns": [
+            r"\b(pricing for \d+|cost for \d+ users|price for \d+ licenses)\b",
+            r"\b(what would it cost|how much for|pricing structure)\b",
+            r"\b(budget allocation|budget planning|cost breakdown)\b"
+        ],
+        "points": 15
+    },
+    "timeline": {
+        "patterns": [
+            r"\b(implementation timeline|rollout schedule|go live date)\b",
+            r"\b(when can we start|start date|launch timeline)\b",
+            r"\b(how quickly|how fast|how soon)\b.*\b(implement|deploy|launch)\b"
+        ],
+        "points": 20
+    },
+    "decision_making": {
+        "patterns": [
+            r"\b(next steps|move forward|proceed with|ready to)\b",
+            r"\b(sign the contract|close the deal|finalize)\b",
+            r"\b(approve|approval|sign off|green light)\b"
+        ],
+        "points": 25
+    },
+    "features": {
+        "patterns": [
+            r"\b(love this feature|exactly what we need|perfect solution)\b",
+            r"\b(this solves|addresses our|meets our needs)\b",
+            r"\b(integration capabilities|API access|customization)\b"
+        ],
+        "points": 10
+    },
+    "team_expansion": {
+        "patterns": [
+            r"\b(add more users|expand to team|scale up)\b",
+            r"\b(enterprise plan|additional licenses|more seats)\b"
+        ],
+        "points": 18
+    }
+}
+
+OBJECTION_PATTERNS = {
+    "pricing": [
+        r"\b(too expensive|over budget|can't afford|price is high|costly)\b",
+        r"\b(cheaper alternative|lower cost|reduce price)\b"
+    ],
+    "timing": [
+        r"\b(not ready|too soon|need more time|busy right now)\b",
+        r"\b(maybe next quarter|later this year|future consideration)\b"
+    ],
+    "authority": [
+        r"\b(need to ask|check with|get approval|boss decides)\b",
+        r"\b(not my decision|someone else decides|need buy-in)\b"
+    ],
+    "features": [
+        r"\b(missing feature|doesn't have|lacks|not enough)\b",
+        r"\b(competitor has|other solution|different approach)\b"
+    ],
+    "trust": [
+        r"\b(not sure|skeptical|doubt|concerned|worried)\b",
+        r"\b(never heard of|new company|unproven)\b"
+    ]
+}
+
+# 🆕 NEW: MEDPIC Keywords Configuration
+MEDPIC_KEYWORDS = {
+    "metrics": [
+        # Performance indicators, numbers, ROI, growth
+        "revenue", "profit", "roi", "growth", "kpi", "metrics", "performance", "target", 
+        "quota", "numbers", "percentage", "increase", "decrease", "improve", "efficiency",
+        "productivity", "sales figures", "conversion rate", "market share", "cost savings",
+        "time savings", "benchmarks", "analytics", "data", "results", "outcomes"
+    ],
+    "economic_buyer": [
+        # Budget authority, financial decision makers
+        "budget", "approve", "authorized", "decision maker", "ceo", "cfo", "vp", 
+        "director", "manager", "head of", "president", "owner", "founder", "boss",
+        "financial authority", "sign off", "procurement", "purchasing", "finance team",
+        "budget holder", "spending authority", "final decision", "approve purchase"
+    ],
+    "decision_criteria": [
+        # What they evaluate solutions on
+        "requirements", "criteria", "features", "functionality", "must have", "nice to have",
+        "evaluation", "comparison", "specifications", "capabilities", "integration",
+        "security", "scalability", "reliability", "support", "training", "implementation",
+        "user friendly", "ease of use", "compatibility", "performance", "speed"
+    ],
+    "decision_process": [
+        # How they make decisions, timeline, steps
+        "process", "timeline", "steps", "phases", "approval process", "evaluation process",
+        "next steps", "when", "how long", "duration", "schedule", "plan", "roadmap",
+        "committee", "team decision", "consensus", "vote", "review process", "trial",
+        "pilot", "demo", "proof of concept", "implementation plan"
+    ],
+    "identify_pain": [
+        # Problems, challenges, pain points
+        "problem", "challenge", "issue", "pain", "frustration", "difficulty", "struggle",
+        "bottleneck", "inefficiency", "waste", "manual", "time consuming", "error prone",
+        "costly", "expensive", "slow", "complicated", "difficult", "annoying",
+        "broken", "not working", "failing", "limitation", "constraint", "obstacle"
+    ],
+    "champion": [
+        # Internal advocates, supporters
+        "champion", "advocate", "supporter", "internal sponsor", "ally", "recommend",
+        "endorse", "promote", "support", "backing", "help us", "work with us",
+        "collaborate", "partnership", "relationship", "trust", "believe in",
+        "convinced", "sold on", "excited about", "enthusiastic", "positive"
+    ]
+}
+
+POSITIVE_WORDS = [
+    "excellent", "perfect", "amazing", "love", "great", "fantastic", "wonderful",
+    "exactly", "definitely", "absolutely", "yes", "agree", "correct", "right",
+    "good", "nice", "awesome", "outstanding", "impressive", "solid", "strong"
+]
+
+NEGATIVE_WORDS = [
+    "terrible", "awful", "hate", "horrible", "bad", "wrong", "no", "never",
+    "impossible", "difficult", "problem", "issue", "concern", "worry", "doubt",
+    "confused", "unclear", "complicated", "expensive", "costly", "slow"
+]
+
+ALERT_SUGGESTIONS = {
+    "negative_high": [
+        "💡 **Pause and Listen**: Let them express their concerns fully before responding",
+        "🔄 **Redirect Focus**: Ask what specific aspects aren't working for them",
+        "🤝 **Find Common Ground**: Identify shared goals or pain points",
+        "⏰ **Schedule Follow-up**: Suggest continuing the conversation when they're ready"
+    ],
+    "negative_medium": [
+        "💰 **Address Budget**: Present ROI calculations and payment options",
+        "👥 **Involve Decision Makers**: Ask who else should be part of the conversation",
+        "📊 **Show Value**: Provide case studies and success stories",
+        "🎯 **Customize Solution**: Adjust the proposal to fit their specific needs"
+    ],
+    "positive_low": [
+        "🚀 **Seize Momentum**: Provide detailed implementation timeline",
+        "📋 **Share Resources**: Send relevant documentation and materials",
+        "📅 **Schedule Next Steps**: Book follow-up meetings or demos",
+        "🎯 **Close on Interest**: Ask for specific commitments or next actions"
+    ]
+}
+
+class SentimentAnalyzer:
+    def __init__(self):
+        self.alert_counter = 0
+        self.objection_counter = 0
+        self.segment_id_counter = 0
+        self.recent_alerts = []
+        self.participant_history = {}  # Track participant data over time
+        
+    def _is_duplicate_alert(self, phrase: str, speaker: str, timestamp: str) -> bool:
+        """Check if similar alert was sent in the past 3 minutes"""
+        try:
+            current_time = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+            three_minutes_ago = current_time - timedelta(minutes=3)
+            
+            # Clean up old alerts (older than 3 minutes)
+            self.recent_alerts = [
+                alert for alert in self.recent_alerts 
+                if datetime.fromisoformat(alert['timestamp'].replace('Z', '+00:00')) > three_minutes_ago
+            ]
+            
+            # Check for duplicates
+            for recent_alert in self.recent_alerts:
+                if (recent_alert['phrase'].lower() == phrase.lower() and 
+                    recent_alert['speaker'] == speaker):
+                    return True
+            
+            return False
+            
+        except ValueError:
+            # If timestamp parsing fails, use simple approach
+            return any(
+                alert['phrase'].lower() == phrase.lower() and alert['speaker'] == speaker 
+                for alert in self.recent_alerts[-10:]  # Check last 10 alerts as fallback
+            )
+        
+    async def get_transcript_data(self, platform: str, meeting_id: str) -> Transcript:
+        """Fetch transcript data from the existing endpoint"""
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(f"{BASE_URL}/vexa/transcripts/{platform}/{meeting_id}")
+                if response.status_code == 200:
+                    data = response.json()
+                    
+                    # ⭐ Fix segments that don't have IDs or created_at
+                    if 'segments' in data:
+                        for i, segment in enumerate(data['segments']):
+                            if 'id' not in segment or segment['id'] is None:
+                                segment['id'] = i + 1  # Auto-generate ID
+                            if 'created_at' not in segment or segment['created_at'] is None:
+                                segment['created_at'] = segment.get('absolute_start_time', '')
+                    
+                    return Transcript(**data)
+                else:
+                    logger.error(f"Failed to fetch transcript: {response.status_code}")
+                    raise HTTPException(status_code=response.status_code, detail="Failed to fetch transcript")
+        except Exception as e:
+            logger.error(f"Error fetching transcript: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Error fetching transcript: {str(e)}")
+
+    def analyze_critical_alerts(self, segments: List[TranscriptSegment]) -> List[CriticalAlert]:
+        """Analyze transcript for critical alert triggers"""
+        alerts = []
+        
+        for segment in segments:
+            text = segment.text.lower()
+            
+            # Skip AI bot messages
+            if segment.speaker and 'spiked' in segment.speaker.lower():
+                continue
+                
+            for severity, patterns in CRITICAL_TRIGGERS.items():
+                for pattern in patterns:
+                    matches = re.finditer(pattern, text, re.IGNORECASE)
+                    for match in matches:
+                        phrase = match.group()
+                        speaker = segment.speaker or "Unknown"
+                        timestamp = segment.absolute_start_time
+                        
+                        # 🆕 NEW: Check for duplicate alerts in past 3 minutes
+                        if self._is_duplicate_alert(phrase, speaker, timestamp):
+                            logger.info(f"Skipping duplicate alert: '{phrase}' from {speaker}")
+                            continue
+                        
+                        self.alert_counter += 1
+                        
+                        # Determine alert type and get suggestion
+                        if "negative" in severity:
+                            alert_type = "negative"
+                        else:
+                            alert_type = "positive"
+                        
+                        # Get random suggestion for this severity level
+                        import random
+                        suggestions = ALERT_SUGGESTIONS.get(severity, ["Consider your response carefully"])
+                        suggestion = random.choice(suggestions)
+                        
+                        # Get context (surrounding text)
+                        start_idx = max(0, match.start() - 50)
+                        end_idx = min(len(text), match.end() + 50)
+                        context = text[start_idx:end_idx]
+                        
+                        alert = CriticalAlert(
+                            id=f"alert_{self.alert_counter}",
+                            timestamp=timestamp,
+                            phrase=phrase,
+                            severity=severity,
+                            alert_type=alert_type,
+                            context=context,
+                            speaker=speaker,
+                            suggestion=suggestion  # 🆕 NEW: Suggestion now included directly
+                        )
+                        alerts.append(alert)
+                        
+                        # 🆕 NEW: Add to recent alerts tracking
+                        self.recent_alerts.append({
+                            'phrase': phrase,
+                            'speaker': speaker,
+                            'timestamp': timestamp
+                        })
+        
+        # Remove duplicates and sort by timestamp
+        unique_alerts = []
+        seen_phrases = set()
+        for alert in alerts:
+            key = f"{alert.phrase}_{alert.timestamp}_{alert.speaker}"
+            if key not in seen_phrases:
+                seen_phrases.add(key)
+                unique_alerts.append(alert)
+                
+        return sorted(unique_alerts, key=lambda x: x.timestamp, reverse=True)
+
+    def analyze_buying_signals(self, segments: List[TranscriptSegment]) -> Dict[str, Any]:
+        """Analyze transcript for buying signals"""
+        signals = []
+        signals_by_type = defaultdict(int)
+        total_score = 0
+        
+        for segment in segments:
+            text = segment.text.lower()
+            
+            # Skip AI bot messages
+            if segment.speaker and 'spiked' in segment.speaker.lower():
+                continue
+                
+            for signal_type, config in BUYING_SIGNAL_PATTERNS.items():
+                for pattern in config["patterns"]:
+                    matches = re.finditer(pattern, text, re.IGNORECASE)
+                    for match in matches:
+                        confidence = 0.8  # Base confidence
+                        
+                        # Increase confidence if multiple buying signals in same segment
+                        if len(list(re.finditer(r'\b(pricing|timeline|next steps|implement|start)\b', text))) > 1:
+                            confidence = min(0.95, confidence + 0.1)
+                        
+                        signal = BuyingSignal(
+                            phrase=match.group(),
+                            timestamp=segment.absolute_start_time,
+                            speaker=segment.speaker or "Unknown",
+                            signal_type=signal_type,
+                            points=config["points"],
+                            confidence=confidence
+                        )
+                        signals.append(signal)
+                        signals_by_type[signal_type] += config["points"]
+                        total_score += config["points"]
+        
+        # ⭐ FIX: Use timezone-aware datetime
+        now = datetime.now(timezone.utc)
+        last_10_min = now - timedelta(minutes=10)
+        prev_10_min = now - timedelta(minutes=20)
+        
+        try:
+            recent_signals = [s for s in signals if datetime.fromisoformat(s.timestamp.replace('Z', '+00:00')) > last_10_min]
+            previous_signals = [s for s in signals if prev_10_min < datetime.fromisoformat(s.timestamp.replace('Z', '+00:00')) <= last_10_min]
+        except ValueError:
+            # Fallback if timestamp parsing fails
+            recent_signals = signals[-5:] if len(signals) > 5 else signals
+            previous_signals = signals[-10:-5] if len(signals) > 10 else []
+        
+        recent_score = sum(s.points for s in recent_signals)
+        previous_score = sum(s.points for s in previous_signals)
+        
+        if previous_score == 0:
+            trend = "neutral" if recent_score == 0 else "increasing"
+        else:
+            trend = "increasing" if recent_score > previous_score else "decreasing" if recent_score < previous_score else "stable"
+        
+        return {
+            "total_score": total_score,
+            "signals_by_type": dict(signals_by_type),
+            "trend": trend,
+            "recent_signals": [s.dict() for s in signals[-5:]],  # Last 5 signals
+            "signal_count": len(signals)
+        }
+
+    def detect_participant_role(self, speaker: str, segments: List[TranscriptSegment]) -> str:
+        """Detect participant role based on name and speech patterns"""
+        if not speaker or speaker == "Unknown":
+            return "Unknown"
+        
+        speaker_lower = speaker.lower()
+        
+        # Check for role keywords in speaker name or their speech
+        speaker_segments = [s for s in segments if s.speaker == speaker]
+        combined_text = " ".join([s.text.lower() for s in speaker_segments])
+        
+        for role, keywords in ROLE_KEYWORDS.items():
+            if any(keyword in speaker_lower for keyword in keywords):
+                return role.upper()
+            if any(keyword in combined_text for keyword in keywords):
+                return role.upper()
+        
+        # Default role detection based on speech patterns
+        if len(speaker_segments) > 20:  # Very active speaker
+            return "DECISION_MAKER"
+        elif any(word in combined_text for word in ["technical", "integration", "system", "api"]):
+            return "TECHNICAL"
+        elif any(word in combined_text for word in ["budget", "cost", "price", "financial"]):
+            return "FINANCIAL"
+        else:
+            return "STAKEHOLDER"
+
+    def analyze_participant_sentiment(self, speaker: str, segments: List[TranscriptSegment]) -> Dict[str, Any]:
+        """Analyze individual participant sentiment and concerns"""
+        speaker_segments = [s for s in segments if s.speaker == speaker]
+        
+        if not speaker_segments:
+            return {
+                "sentiment_score": 0,
+                "buying_signals": 0,
+                "concerns": [],
+                "last_activity": "",
+                "dominant_sentiment": "neutral"
+            }
+        
+        # Calculate sentiment metrics
+        buying_signals = 0
+        concerns = []
+        sentiment_score = 0
+        
+        for segment in speaker_segments:
+            text = segment.text.lower()
+            
+            # Check for buying signals
+            for signal_type, config in BUYING_SIGNAL_PATTERNS.items():
+                for pattern in config["patterns"]:
+                    if re.search(pattern, text, re.IGNORECASE):
+                        buying_signals += 1
+            
+            # Check for concerns/objections
+            for objection_type, patterns in OBJECTION_PATTERNS.items():
+                for pattern in patterns:
+                    matches = re.findall(pattern, text, re.IGNORECASE)
+                    for match in matches:
+                        concerns.append(match)
+            
+            # Simple sentiment scoring
+            positive_words = sum(1 for word in POSITIVE_WORDS if word in text)
+            negative_words = sum(1 for word in NEGATIVE_WORDS if word in text)
+            sentiment_score += (positive_words - negative_words)
+        
+        # Determine dominant sentiment
+        if sentiment_score > 2:
+            dominant_sentiment = "positive"
+        elif sentiment_score < -2:
+            dominant_sentiment = "negative"
+        else:
+            dominant_sentiment = "neutral"
+        
+        return {
+            "sentiment_score": sentiment_score,
+            "buying_signals": buying_signals,
+            "concerns": list(set(concerns))[:3],  # Top 3 unique concerns
+            "last_activity": speaker_segments[-1].absolute_start_time if speaker_segments else "",
+            "dominant_sentiment": dominant_sentiment
+        }
+
+    def analyze_participant_cards(self, segments: List[TranscriptSegment]) -> List[ParticipantCard]:
+        """Generate participant status cards"""
+        # Get engagement scores first
+        engagement_scores = self.analyze_engagement_scores(segments)
+        
+        participant_cards = []
+        
+        for engagement in engagement_scores:
+            speaker = engagement.speaker
+            
+            # Skip AI bot
+            if 'spiked' in speaker.lower():
+                continue
+            
+            # Detect role
+            role = self.detect_participant_role(speaker, segments)
+            
+            # Analyze sentiment
+            sentiment_data = self.analyze_participant_sentiment(speaker, segments)
+            
+            # Determine status and color
+            concerns_count = len(sentiment_data["concerns"])
+            buying_signals_count = sentiment_data["buying_signals"]
+            speaking_percentage = engagement.speaking_percentage
+            
+            # Status logic
+            if buying_signals_count >= 2 and concerns_count == 0 and speaking_percentage > 15:
+                status = "champion"
+                status_color = "green"
+                action_needed = "Keep engaging - they're your advocate!"
+            elif concerns_count >= 2 or speaking_percentage < 10:
+                status = "blocker" if concerns_count >= 3 else "skeptical"
+                status_color = "red"
+                if speaking_percentage < 10:
+                    action_needed = f"Get them talking - only {speaking_percentage:.1f}% engagement"
+                else:
+                    action_needed = f"Address their concerns: {', '.join(sentiment_data['concerns'][:2])}"
+            elif concerns_count == 1 or (speaking_percentage < 20 and buying_signals_count == 0):
+                status = "neutral"
+                status_color = "yellow"
+                action_needed = "Need to engage more - unclear position"
+            else:
+                status = "positive"
+                status_color = "green"
+                action_needed = "Maintain momentum"
+            
+            participant_card = ParticipantCard(
+                speaker=speaker,
+                role=role,
+                status=status,
+                status_color=status_color,
+                speaking_percentage=speaking_percentage,
+                total_words=engagement.total_words,
+                buying_signals_count=buying_signals_count,
+                concerns_count=concerns_count,
+                concerns_list=sentiment_data["concerns"],
+                action_needed=action_needed,
+                last_activity=sentiment_data["last_activity"]
+            )
+            
+            participant_cards.append(participant_card)
+        
+        # Sort by risk level (red first, then yellow, then green)
+        color_priority = {"red": 0, "yellow": 1, "green": 2}
+        participant_cards.sort(key=lambda x: color_priority.get(x.status_color, 3))
+        
+        return participant_cards
+
+    def analyze_conversation_health(self, segments: List[TranscriptSegment], participant_cards: List[ParticipantCard]) -> ConversationHealth:
+        """Analyze overall conversation health"""
+        if not segments:
+            return ConversationHealth(
+                overall_score=50.0,
+                health_status="neutral",
+                risk_factors=[],
+                positive_indicators=[],
+                recommendation="Start the conversation",
+                trend="stable"
+            )
+        
+        # Calculate health metrics
+        risk_factors = []
+        positive_indicators = []
+        score = 50.0  # Start neutral
+        
+        # Analyze participant distribution
+        red_participants = [p for p in participant_cards if p.status_color == "red"]
+        green_participants = [p for p in participant_cards if p.status_color == "green"]
+        
+        # Risk factors
+        if len(red_participants) > len(green_participants):
+            risk_factors.append("More skeptical than positive participants")
+            score -= 15
+        
+        if any(p.speaking_percentage < 5 for p in participant_cards):
+            risk_factors.append("Key participants not engaging")
+            score -= 10
+        
+        total_concerns = sum(p.concerns_count for p in participant_cards)
+        if total_concerns > 3:
+            risk_factors.append(f"{total_concerns} concerns raised")
+            score -= 10
+        
+        # Check for decision maker engagement
+        decision_makers = [p for p in participant_cards if p.role in ["CEO", "DECISION_MAKER", "MANAGER"]]
+        if decision_makers and all(p.speaking_percentage < 15 for p in decision_makers):
+            risk_factors.append("Decision makers not actively participating")
+            score -= 20
+        
+        # Positive indicators
+        if len(green_participants) > 1:
+            positive_indicators.append("Multiple champions identified")
+            score += 15
+        
+        total_buying_signals = sum(p.buying_signals_count for p in participant_cards)
+        if total_buying_signals > 2:
+            positive_indicators.append(f"{total_buying_signals} buying signals detected")
+            score += 10
+        
+        if any(p.speaking_percentage > 30 for p in participant_cards if p.status_color == "green"):
+            positive_indicators.append("Champions are actively engaged")
+            score += 10
+        
+        # Determine health status
+        if score >= 70:
+            health_status = "healthy"
+            recommendation = "Deal progressing well - maintain momentum"
+        elif score >= 40:
+            health_status = "concerning"
+            recommendation = "Address key concerns and engage quiet participants"
+        else:
+            health_status = "critical"
+            recommendation = "Deal at risk - immediate intervention needed"
+        
+        # Simple trend calculation (would be more sophisticated with historical data)
+        recent_segments = segments[-10:] if len(segments) > 10 else segments
+        recent_positive = sum(1 for s in recent_segments if any(word in s.text.lower() for word in POSITIVE_WORDS))
+        recent_negative = sum(1 for s in recent_segments if any(word in s.text.lower() for word in NEGATIVE_WORDS))
+        
+        if recent_positive > recent_negative:
+            trend = "improving"
+        elif recent_negative > recent_positive:
+            trend = "declining"
+        else:
+            trend = "stable"
+        
+        return ConversationHealth(
+            overall_score=round(max(0, min(100, score)), 1),
+            health_status=health_status,
+            risk_factors=risk_factors,
+            positive_indicators=positive_indicators,
+            recommendation=recommendation,
+            trend=trend
+        )
+
+    # 🆕 NEW: Engagement Score Analysis
+    def analyze_engagement_scores(self, segments: List[TranscriptSegment]) -> List[ParticipantEngagement]:
+        """Analyze speaking time percentage for each participant"""
+        if not segments:
+            return []
+        
+        speaker_stats = defaultdict(lambda: {
+            'total_time': 0.0,
+            'word_count': 0,
+            'segment_count': 0
+        })
+        
+        total_meeting_time = 0.0
+        
+        for segment in segments:
+            # Skip AI bot messages
+            if segment.speaker and 'spiked' in segment.speaker.lower():
+                continue
+                
+            speaker = segment.speaker or "Unknown"
+            segment_duration = segment.end - segment.start
+            word_count = len(segment.text.split())
+            
+            speaker_stats[speaker]['total_time'] += segment_duration
+            speaker_stats[speaker]['word_count'] += word_count
+            speaker_stats[speaker]['segment_count'] += 1
+            total_meeting_time += segment_duration
+        
+        # Calculate percentages
+        engagement_scores = []
+        for speaker, stats in speaker_stats.items():
+            if total_meeting_time > 0:
+                speaking_percentage = (stats['total_time'] / total_meeting_time) * 100
+            else:
+                speaking_percentage = 0.0
+                
+            engagement = ParticipantEngagement(
+                speaker=speaker,
+                speaking_time_seconds=round(stats['total_time'], 2),
+                speaking_percentage=round(speaking_percentage, 1),
+                total_words=stats['word_count'],
+                segment_count=stats['segment_count']
+            )
+            engagement_scores.append(engagement)
+        
+        # Sort by speaking percentage (highest first)
+        return sorted(engagement_scores, key=lambda x: x.speaking_percentage, reverse=True)
+
+    # 🆕 NEW: MEDPIC Progress Analysis
+    def analyze_medpic_progress(self, segments: List[TranscriptSegment]) -> MedpicProgress:
+        """Analyze MEDPIC coverage progress in the meeting"""
+        if not segments:
+            return MedpicProgress(
+                metrics=0.0,
+                economic_buyer=0.0,
+                decision_criteria=0.0,
+                decision_process=0.0,
+                identify_pain=0.0,
+                champion=0.0
+            )
+        
+        # Count mentions of each MEDPIC category
+        medpic_mentions = defaultdict(int)
+        total_medpic_mentions = 0
+        
+        for segment in segments:
+            # Skip AI bot messages
+            if segment.speaker and 'spiked' in segment.speaker.lower():
+                continue
+                
+            text = segment.text.lower()
+            
+            # Count mentions for each MEDPIC category
+            for category, keywords in MEDPIC_KEYWORDS.items():
+                for keyword in keywords:
+                    if keyword in text:
+                        medpic_mentions[category] += text.count(keyword)
+                        total_medpic_mentions += text.count(keyword)
+        
+        # Calculate progress percentages using the formula:
+        # category_percentage = (mentions_of_category / total_medpic_mentions) * 100
+        # Then normalize to 0-100% based on relative coverage
+        
+        if total_medpic_mentions == 0:
+            # No MEDPIC topics discussed yet - all red (0%)
+            return MedpicProgress(
+                metrics=0.0,
+                economic_buyer=0.0,
+                decision_criteria=0.0,
+                decision_process=0.0,
+                identify_pain=0.0,
+                champion=0.0
+            )
+        
+        # Calculate raw percentages
+        raw_percentages = {}
+        for category in MEDPIC_KEYWORDS.keys():
+            if total_medpic_mentions > 0:
+                raw_percentages[category] = (medpic_mentions[category] / total_medpic_mentions) * 100
+            else:
+                raw_percentages[category] = 0.0
+        
+        # Normalize to 0-100% scale (if any category is mentioned, it gets at least some progress)
+        # We'll use a logarithmic scale to show progress more meaningfully
+        normalized_percentages = {}
+        for category, raw_pct in raw_percentages.items():
+            if raw_pct == 0:
+                normalized_percentages[category] = 0.0
+            else:
+                # Convert to a more meaningful scale where having mentions = some progress
+                # Minimum 10% if mentioned, scaling up to 100% based on relative frequency
+                normalized_percentages[category] = min(100.0, max(10.0, raw_pct * 5))
+        
+        return MedpicProgress(
+            metrics=round(normalized_percentages.get('metrics', 0.0), 1),
+            economic_buyer=round(normalized_percentages.get('economic_buyer', 0.0), 1),
+            decision_criteria=round(normalized_percentages.get('decision_criteria', 0.0), 1),
+            decision_process=round(normalized_percentages.get('decision_process', 0.0), 1),
+            identify_pain=round(normalized_percentages.get('identify_pain', 0.0), 1),
+            champion=round(normalized_percentages.get('champion', 0.0), 1)
+        )
+
+
+# Initialize analyzer
+analyzer = SentimentAnalyzer()
+acknowledged_alerts = set()
+
+@app.get("/sentiment/analysis/{platform}/{meeting_id}", response_model=SentimentAnalysisResponse, tags=["Sentiment Analysis"])
+async def get_sentiment_analysis(platform: str, meeting_id: str):
+    """
+    Get comprehensive sentiment analysis for a meeting
+    
+    This endpoint analyzes the real-time transcript and provides:
+    - Critical alerts for concerning phrases
+    - Buying signals with scoring
+    - Participant status cards with individual sentiment
+    - Overall conversation health score
+    - Engagement scores showing % speaking time per participant
+    - MEDPIC progress tracking with progress bars
+    """
+    try:
+        # Get transcript data
+        transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+        
+        if not transcript_data.segments:
+            logger.warning(f"No transcript segments found for {platform}/{meeting_id}")
+            return SentimentAnalysisResponse(
+                critical_alerts=[],
+                buying_signals={"total_score": 0, "signals_by_type": {}, "trend": "neutral", "recent_signals": [], "signal_count": 0},
+                participant_cards=[],
+                conversation_health=ConversationHealth(
+                    overall_score=50.0, health_status="neutral", risk_factors=[], 
+                    positive_indicators=[], recommendation="Start the conversation", trend="stable"
+                ),
+                engagement_scores=[],
+                medpic_progress=MedpicProgress(
+                    metrics=0.0, economic_buyer=0.0, decision_criteria=0.0,
+                    decision_process=0.0, identify_pain=0.0, champion=0.0
+                ),
+                last_updated=datetime.now().isoformat()
+            )
+        
+        # Run all analyses
+        logger.info(f"Analyzing {len(transcript_data.segments)} segments for {platform}/{meeting_id}")
+        
+        critical_alerts = analyzer.analyze_critical_alerts(transcript_data.segments)
+        buying_signals = analyzer.analyze_buying_signals(transcript_data.segments)
+        participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)  # 🆕 NEW
+        conversation_health = analyzer.analyze_conversation_health(transcript_data.segments, participant_cards)  # 🆕 NEW
+        engagement_scores = analyzer.analyze_engagement_scores(transcript_data.segments)
+        medpic_progress = analyzer.analyze_medpic_progress(transcript_data.segments)
+        
+        logger.info(f"Analysis complete: {len(critical_alerts)} alerts, {buying_signals['signal_count']} signals, {len(participant_cards)} participants")
+        
+        return SentimentAnalysisResponse(
+            critical_alerts=critical_alerts,
+            buying_signals=buying_signals,
+            participant_cards=participant_cards,      # 🆕 NEW
+            conversation_health=conversation_health,  # 🆕 NEW
+            engagement_scores=engagement_scores,
+            medpic_progress=medpic_progress,
+            last_updated=datetime.now().isoformat()
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error in sentiment analysis: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
+
+# 🆕 NEW INDIVIDUAL ENDPOINTS
+@app.get("/sentiment/participants/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+async def get_participant_cards_only(platform: str, meeting_id: str):
+    """Get only participant status cards"""
+    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
+    return {"participant_cards": participant_cards}
+
+@app.get("/sentiment/health/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+async def get_conversation_health_only(platform: str, meeting_id: str):
+    """Get only conversation health score"""
+    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
+    health = analyzer.analyze_conversation_health(transcript_data.segments, participant_cards)
+    return {"conversation_health": health}
+
+# Optional: Additional endpoints for individual features
+@app.get("/sentiment/alerts/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+async def get_critical_alerts_only(platform: str, meeting_id: str):
+    """Get only critical alerts"""
+    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    alerts = analyzer.analyze_critical_alerts(transcript_data.segments)
+    return {"critical_alerts": alerts}
+
+@app.get("/sentiment/engagement/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+async def get_engagement_scores_only(platform: str, meeting_id: str):
+    """Get only engagement scores"""
+    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    engagement = analyzer.analyze_engagement_scores(transcript_data.segments)
+    return {"engagement_scores": engagement}
+
+@app.get("/sentiment/medpic/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+async def get_medpic_progress_only(platform: str, meeting_id: str):
+    """Get only MEDPIC progress"""
+    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    medpic = analyzer.analyze_medpic_progress(transcript_data.segments)
+    return {"medpic_progress": medpic}
+
+@app.post("/sentiment/alerts/{alert_id}/acknowledge", tags=["Sentiment Analysis"])
+async def acknowledge_alert(alert_id: str):
+    """Marks a critical alert as acknowledged by a user."""
+    if not isinstance(alert_id, str) or not alert_id:
+        raise HTTPException(status_code=400, detail="A valid alert_id string is required.")
+    acknowledged_alerts.add(alert_id)
+    logger.info(f"Alert '{alert_id}' has been acknowledged.")
+    return {"status": "acknowledged", "alert_id": alert_id}
+
+@app.get("/sentiment/alerts/{alert_id}/suggestion", tags=["Sentiment Analysis"])
+async def get_alert_suggestion(alert_id: str):
+    """Get AI suggestion for handling an alert - DEPRECATED: Suggestions now included in alert directly"""
+    return {
+        "alert_id": alert_id,
+        "message": "Suggestions are now included directly in the alert object. Check the 'suggestion' field.",
+        "suggestions": [
+            "This endpoint is deprecated - suggestions are now in the alert.suggestion field"
+        ]
+    }
+
+# --- Graph RAG --- #
+
+# API Keys
+COHERE_API_KEY="Irw89AunBE04841KAEnLp3TJH1Ubyrk72Uhe5qZY"
+
+# Neo4j Database
+NEO4J_URI="neo4j+s://e2885109.databases.neo4j.io"
+NEO4J_USER="neo4j"
+NEO4J_PASSWORD="aeGjnEVaBsRR3v78ZaWsvNFNjjoCqaEr8RO40o7XiWs"
+
+from langchain_groq import ChatGroq
+from langchain_openai import OpenAIEmbeddings
+from langchain.schema import HumanMessage
+from neo4j import GraphDatabase
+import cohere
+
+model_llama = ChatGroq(
+    model=GROQ_MODEL, 
+    groq_api_key=GROQ_API_KEY,
+    streaming=True
+)
+embeddings = OpenAIEmbeddings(
+    model="text-embedding-3-small",
+    openai_api_key=OPENAI_API_KEY
+)
+co = cohere.Client(api_key=COHERE_API_KEY)
+
+# Neo4j connection
+driver = GraphDatabase.driver(
+    NEO4J_URI, 
+    auth=(NEO4J_USER, NEO4J_PASSWORD)
+)
+
+class QueryRequest(BaseModel):
+    query: str
+
+def retrieve_docs(query):
+    """Retrieve documents from Neo4j using vector similarity"""
+    query_embed = embeddings.embed_query(query)
+    cypher_query = """
+    MATCH (n:Chunk)
+    WHERE n.embedding is NOT NULL
+    WITH n, gds.similarity.cosine(n.embedding, $query_vector) AS score
+    RETURN n, score
+    ORDER BY score DESC
+    limit 20
+    """
+    with driver.session() as session:
+        result = session.run(cypher_query, query_vector=query_embed)
+        results = result.data()
+    return results
+
+def rerank_docs(query, results_cypher):
+    """Rerank documents using Cohere"""
+    docs = []
+    for doc in results_cypher:
+        docs.append(doc['n']['text'])
+    
+    ranked_res = co.rerank(model='rerank-v3.5', query=query, documents=docs, top_n=7)
+    final_docs = []
+    for res in ranked_res.results:
+        index = res.index
+        final_docs.append(docs[index])
+    return final_docs
+
+@app.post("/graph/ask", summary="Get answers via Graph RAG (Testing)", tags=["External AI"])
+async def stream_rag_response(request: QueryRequest):
+    async def generate():
+        # Retrieve documents
+        results = retrieve_docs(request.query)
+        
+        
+        reranked_docs = rerank_docs(request.query, results)
+        
+       
+        context = '\n\n'.join(reranked_docs)
+        prompt = f"""You are the rag agent for company KoreAI. Your application is customer facing. You are answering questions from the knowledge
+      base of all of company's data. 
+      Given the user query and the context answer the question\nquery: {request.query}\n\n
+      ## context: \n {context} \n\n\n\n
+      ## Important
+      ### Give your answer in markdown format. give tables wherever necessary. \n
+      ### highlight keywords(as markdown bold) that are important and might help in answering the question
+      ### If the question is not relevant to sales or koreai or related subjects, don't answer.
+      
+      """
+        
+       
+        messages = [HumanMessage(content=prompt)]
+        async for chunk in model_llama.astream(messages):
+            if chunk.content:
+                yield chunk.content
+    
+    return StreamingResponse(generate(), media_type="text/plain")
+
+# --- Ask Beyond Documents --- #
+
+OPENAI_CHAT_MODEL = "gpt-4o"
+
+class AskResponse(BaseModel):
+    answer: str
+    question: str
+    sources: List[dict]
+    client_followups: List[str] = Field(default_factory=list)
+    sales_followups: List[str] = Field(default_factory=list)
+
+class AskBeyondResponse(BaseModel):
+    answer: str
+    question: str
+
+def _initialize_client(client_name: str, init_func, *args, **kwargs):
+    """Generic client initializer to reduce code duplication."""
+    logger.info(f"Initializing {client_name} client...")
+    try:
+        client = init_func(*args, **kwargs)
+        logger.info(f"{client_name} client initialized successfully.")
+        return client
+    except Exception as e:
+        logger.critical(f"FATAL: Failed to initialize {client_name} client: {e}", exc_info=True)
+        # This will stop the application startup if a critical client fails.
+        raise RuntimeError(f"Could not initialize {client_name}: {e}") from e
+
+def get_openai_client() -> openai.OpenAI:
+    global openai_client
+    if openai_client is None:
+        if not OPENAI_API_KEY:
+            raise RuntimeError("OPENAI_API_KEY is not configured.")
+        openai_client = _initialize_client("OpenAI", openai.OpenAI, api_key=OPENAI_API_KEY)
+    return openai_client
+
+@app.post("/askBeyond", response_model=AskBeyondResponse, summary="Ask a question with web search capabilities", tags=["External AI"])
+async def ask_beyond(request: AskRequest):
+    """Answers a question using a powerful external AI model with web search."""
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    
+    client = get_openai_client()
+    try:
+        completion = await asyncio.to_thread(
+            client.chat.completions.create,
+            model=OPENAI_CHAT_MODEL,
+            messages=[
+                {"role": "system", "content": "You are a helpful assistant with access to real-time information. Provide clear, concise, and accurate answers."},
+                {"role": "user", "content": question}
+            ]
+        )
+        answer = completion.choices[0].message.content
+        if not answer:
+             raise HTTPException(status_code=500, detail="AI model returned an empty answer.")
+        return AskBeyondResponse(answer=answer.strip(), question=question)
+    except openai.APIError as e:
+        logger.error(f"OpenAI API call failed: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Failed to get a response from the AI model: {e}")
+    except Exception as e:
+        logger.error(f"An unexpected error occurred in ask_beyond: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred.")
+
