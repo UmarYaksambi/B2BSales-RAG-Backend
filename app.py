@@ -67,6 +67,7 @@ FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
 METADATA_PATH = VECTOR_DB_DIR / "metadata.jsonl"
 GCS_INDEX_BLOB_NAME = "vector_store/faiss_index.bin"
 GCS_METADATA_BLOB_NAME = "vector_store/metadata.jsonl"
+GCS_SETTINGS_BLOB_NAME = "config/settings.json"
 GCS_DOCS_PREFIX = "documents/"
 BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
 
@@ -97,6 +98,12 @@ embedding_model = None
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 gcs_client = None
 openai_client = None
+app_settings: Dict[str, Any] = {
+    "botName": "SpikedAI",
+    "selectedPersona": "balanced",
+    "selectedAnswerStyles": [],
+    "customPrompt": ""
+} 
 
 # --- GCS Client Singleton ---
 def get_gcs_client() -> storage.Client:
@@ -242,12 +249,54 @@ def load_vector_db_from_gcs():
         logger.error(f"Failed to load vector DB from GCS: {e}", exc_info=True)
         return False
 
+def save_settings_to_gcs():
+    """Saves the current app_settings dictionary to a JSON file in GCS."""
+    global app_settings
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(GCS_SETTINGS_BLOB_NAME)
+        
+        # Ensure the settings object is serializable
+        settings_json = json.dumps(app_settings, indent=2)
+        
+        blob.upload_from_string(
+            settings_json,
+            content_type="application/json"
+        )
+        logger.info(f"Successfully saved settings to gs://{GCS_BUCKET_NAME}/{GCS_SETTINGS_BLOB_NAME}")
+    except Exception as e:
+        logger.error(f"Failed to save settings to GCS: {e}", exc_info=True)
+
+def load_settings_from_gcs():
+    """Loads settings from GCS and updates the global app_settings variable."""
+    global app_settings
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(GCS_SETTINGS_BLOB_NAME)
+        
+        if blob.exists():
+            logger.info(f"Loading settings from gs://{GCS_BUCKET_NAME}/{GCS_SETTINGS_BLOB_NAME}")
+            settings_data = blob.download_as_text()
+            loaded_settings = json.loads(settings_data)
+            app_settings.update(loaded_settings)
+            logger.info(f"Settings loaded successfully: {app_settings.get('botName')}")
+        else:
+            logger.warning("Settings file not found in GCS. Using default settings and creating file.")
+            # Save the default settings to create the file for the first time
+            save_settings_to_gcs()
+            
+    except Exception as e:
+        logger.error(f"Failed to load settings from GCS. Using default settings. Error: {e}", exc_info=True)
+
 # --- Lifespan Management ---
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manages application startup and shutdown events."""
     logger.info("API Lifespan: Startup sequence initiated.")
     try:
+        load_settings_from_gcs()
         initialize_embedding_model()
         if not load_vector_db_from_gcs():
             initialize_index()
@@ -262,9 +311,9 @@ async def lifespan(app: FastAPI):
         logger.info("API Lifespan: Shutdown complete.")
 
 app = FastAPI(
-    title="Sales Assistant API",
-    version="3.0.0",
-    description="A robust, backend-only API for the Sales Assistant.",
+    title="SpikedAI Backend API",
+    version="4.1.2",
+    description="FastAPI based backend for SPIKED AI. Built and maintained by Umar Yaksambi.",
     lifespan=lifespan
 )
 
@@ -349,6 +398,12 @@ class GetQuestionsRequest(BaseModel):
 
 class GetQuestionsResponse(BaseModel):
     questions: List[str]
+
+class SettingsModel(BaseModel):
+    botName: str
+    selectedPersona: str
+    selectedAnswerStyles: List[str]
+    customPrompt: str
 
 # --- Text Extraction and Processing ---
 
@@ -583,6 +638,27 @@ async def vexa_request(method: str, endpoint: str, params=None, json=None):
 
 # --- Vexa API Endpoints ---
 
+@app.get("/settings", response_model=SettingsModel, summary="Get current AI settings", tags=["Settings"])
+async def get_settings():
+    """
+    Retrieves the current AI personality and style settings that are being used
+    by the /ask endpoint.
+    """
+    return app_settings
+
+@app.post("/settings", response_model=SettingsModel, summary="Update AI settings", tags=["Settings"])
+async def update_settings(settings: SettingsModel, background_tasks: BackgroundTasks):
+    """
+    Updates and saves the AI personality and style settings. The changes are
+    persisted to Google Cloud Storage and will be reflected in subsequent
+    calls to the /ask endpoint.
+    """
+    global app_settings
+    app_settings = settings.dict()
+    background_tasks.add_task(save_settings_to_gcs)
+    logger.info(f"Settings updated to: {app_settings}")
+    return app_settings
+
 @app.post("/vexa/bots", summary="Request a Vexa bot for a meeting", tags=["Vexa"])
 async def vexa_request_bot(payload: dict):
     """
@@ -806,6 +882,7 @@ async def ask_question(request: AskRequest):
     """
     Searches for relevant context from uploaded documents, uses an LLM to answer the question,
     and generates two types of follow-up questions: for the sales person and for the client.
+    The AI's personality and response style are based on the saved settings.
     """
 
     question = request.question.strip()
@@ -834,10 +911,11 @@ async def ask_question(request: AskRequest):
 
     if relevant_chunks:
         context = "\n\n".join(relevant_chunks)
-        messages = [
-            {"role": "system", "content": """
-You are a sales expert assistant.
-
+        
+        # --- DYNAMIC PROMPT INJECTION ---
+        custom_prompt_section = app_settings.get("customPrompt", "")
+        
+        base_system_prompt = """
 Your responsibilities:
 1. Provide detailed answers to questions using the provided context.
 2. Structure the response clearly by breaking it into multiple paragraphs as needed. Use appropriate formatting to highlight key points, such as bold text for emphasis, bullet points for lists, and headings for sectioning.
@@ -868,7 +946,12 @@ Client Follow-up Questions:
 - <question 1>
 - <question 2>
 ...
-"""            },
+"""
+        
+        final_system_prompt = f"{custom_prompt_section}\n\n{base_system_prompt}"
+        
+        messages = [
+            {"role": "system", "content": final_system_prompt},
             {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}
         ]
 
