@@ -131,7 +131,7 @@ def average_pool(last_hidden_states, attention_mask):
     return last_hidden.sum(dim=1) / attention_mask.sum(dim=1)[..., None]
 
 async def get_embeddings(texts: List[str]) -> np.ndarray:
-    """Generates embeddings for a list of texts."""
+    """Generates embeddings for a list of texts without blocking the server."""
     if embedding_model is None or embedding_tokenizer is None:
         raise HTTPException(status_code=500, detail="Embedding model not initialized.")
     if not texts:
@@ -142,10 +142,19 @@ async def get_embeddings(texts: List[str]) -> np.ndarray:
         return np.array([])
 
     batch_dict = embedding_tokenizer(prefixed_texts, max_length=512, padding=True, truncation=True, return_tensors='pt').to(device)
-    with torch.no_grad():
-        outputs = embedding_model(**batch_dict)
+
+    # This helper function contains the synchronous, blocking code.
+    def compute_embeddings_sync(model, batch):
+        with torch.no_grad():
+            return model(**batch)
+
+    # We run the blocking function in a separate thread, freeing the main loop.
+    outputs = await asyncio.to_thread(compute_embeddings_sync, embedding_model, batch_dict)
+
+    # The rest of the function is fast and can run in the main thread
     embeddings = average_pool(outputs.last_hidden_state, batch_dict['attention_mask'])
     embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
+    
     return embeddings.cpu().numpy().astype(np.float32)
 
 def initialize_index():
@@ -398,6 +407,127 @@ def extract_text_from_file(file_path: Path) -> str:
         if isinstance(e, HTTPException): raise
         raise HTTPException(status_code=500, detail=f"Error processing file {file_path.name}")
 
+async def rebuild_index_and_cleanup_task(sanitized_filename: str):
+    """
+    This function runs in the background. It contains the slow logic to rebuild
+    the FAISS index and clean up cloud storage after a document is deleted.
+    """
+    # This line is the critical fix
+    global faiss_index, chunks, metadata
+    
+    logger.info(f"Background task started: Deleting '{sanitized_filename}' and rebuilding index.")
+
+    # ... (rest of the function is identical to the one I sent before)
+    ids_to_remove = {meta['id'] for meta in metadata if meta.get('filename') == sanitized_filename}
+    if not ids_to_remove:
+        logger.warning(f"Background task for '{sanitized_filename}' found no metadata to delete. Aborting.")
+        return
+
+    remaining_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i]['id'] not in ids_to_remove]
+    remaining_metadata = [meta for meta in metadata if meta['id'] not in ids_to_remove]
+
+    if not remaining_chunks:
+        logger.info(f"No chunks remaining after deleting '{sanitized_filename}'. Resetting index.")
+        initialize_index()
+    else:
+        logger.info(f"Re-embedding {len(remaining_chunks)} chunks and rebuilding FAISS index.")
+        remaining_embeddings = await get_embeddings(remaining_chunks)
+        if remaining_embeddings.size == 0:
+            logger.error(f"Failed to generate embeddings for remaining chunks. Aborting background delete for {sanitized_filename}.")
+            return
+
+        new_faiss_index = faiss.IndexFlatIP(1024)
+        new_faiss_index = faiss.IndexIDMap(new_faiss_index)
+        new_ids = np.arange(len(remaining_chunks)).astype('int64')
+        new_faiss_index.add_with_ids(remaining_embeddings, new_ids)
+
+        for i, meta_item in enumerate(remaining_metadata):
+            meta_item['id'] = i
+            
+        # Now this assignment correctly modifies the global variables
+        faiss_index = new_faiss_index
+        chunks = remaining_chunks
+        metadata = remaining_metadata
+
+    save_vector_db_to_gcs()
+
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
+        blob = bucket.blob(blob_path)
+        if blob.exists():
+            blob.delete()
+    except Exception as e:
+        logger.error(f"Background task failed to delete document from GCS: {e}")
+
+    logger.info(f"Background task finished for '{sanitized_filename}'.")
+
+async def rebuild_after_website_delete_task(website_identifier: str):
+    """
+    This background task finds all data related to a website, removes it,
+    and then safely rebuilds the entire index.
+    """
+    global faiss_index, chunks, metadata
+    logger.info(f"Background task started: Deleting data for '{website_identifier}' and rebuilding index.")
+
+    # 1. Find all metadata and filenames related to the website identifier
+    website_metadata_entries = [
+        meta for meta in metadata
+        if meta.get('source_url') == website_identifier or meta.get('filename') == website_identifier
+    ]
+    if not website_metadata_entries:
+        logger.warning(f"Background task for '{website_identifier}' found no data to delete. Aborting.")
+        return
+
+    ids_to_remove = {meta['id'] for meta in website_metadata_entries}
+    filenames_to_delete_from_gcs = {meta['filename'] for meta in website_metadata_entries if 'filename' in meta}
+
+    # 2. Create new lists containing only the data we want to KEEP
+    remaining_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i]['id'] not in ids_to_remove]
+    remaining_metadata = [meta for meta in metadata if meta['id'] not in ids_to_remove]
+
+    # 3. Perform a full re-index with the remaining data
+    if not remaining_chunks:
+        logger.info(f"No chunks remaining after deleting '{website_identifier}'. Resetting index.")
+        initialize_index()
+    else:
+        logger.info(f"Re-embedding {len(remaining_chunks)} chunks and rebuilding FAISS index.")
+        remaining_embeddings = await get_embeddings(remaining_chunks)
+        if remaining_embeddings.size == 0:
+            logger.error(f"Failed to generate embeddings for remaining chunks. Aborting background delete for {website_identifier}.")
+            return
+
+        new_faiss_index = faiss.IndexFlatIP(1024)
+        new_faiss_index = faiss.IndexIDMap(new_faiss_index)
+        new_ids = np.arange(len(remaining_chunks)).astype('int64')
+        new_faiss_index.add_with_ids(remaining_embeddings, new_ids)
+
+        for i, meta_item in enumerate(remaining_metadata):
+            meta_item['id'] = i
+
+        faiss_index = new_faiss_index
+        chunks = remaining_chunks
+        metadata = remaining_metadata
+
+    # 4. Save the new, correct state to GCS
+    save_vector_db_to_gcs()
+
+    # 5. Delete the original source files from GCS
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        for fname in filenames_to_delete_from_gcs:
+            blob_path = f"{GCS_DOCS_PREFIX}{fname}"
+            blob = bucket.blob(blob_path)
+            if blob.exists():
+                blob.delete()
+                logger.info(f"Deleted original crawled document from GCS: {blob_path}")
+    except Exception as e:
+        logger.error(f"Background task failed to delete one or more source documents from GCS: {e}")
+
+    logger.info(f"Background task for '{website_identifier}' finished.")
+
 async def query_groq(messages: List[dict]) -> str:
     try:
         async with httpx.AsyncClient(timeout=120.0) as client:
@@ -505,48 +635,114 @@ def read_root():
     """A simple endpoint to confirm the API is running."""
     return {"status": "Sales Assistant API is online and running."}
 
-@app.post("/refresh", summary="Index any new documents from GCS", tags=["Document Management"])
+@app.post("/refresh", summary="Synchronize the index with GCS documents", tags=["Document Management"])
 async def refresh_index():
+    """
+    Checks for inconsistencies and performs a full re-index if needed.
+    """
+    global faiss_index, chunks, metadata
+    logger.info("Starting a comprehensive refresh of the search index.")
+
     client = get_gcs_client()
     bucket = client.bucket(GCS_BUCKET_NAME)
-    blobs = bucket.list_blobs(prefix=GCS_DOCS_PREFIX)
+    
+    gcs_blobs = list(bucket.list_blobs(prefix=GCS_DOCS_PREFIX))
+    gcs_filenames = {Path(blob.name).name for blob in gcs_blobs if not blob.name.endswith("/")}
+    indexed_filenames = {meta["filename"] for meta in metadata if "filename" in meta}
+    
+    new_files_to_add = gcs_filenames - indexed_filenames
+    stale_files_to_remove = indexed_filenames - gcs_filenames
+    is_count_mismatched = (faiss_index.ntotal != len(chunks) or len(chunks) != len(metadata))
+    
+    full_reindex_needed = bool(stale_files_to_remove) or is_count_mismatched
 
-    indexed_files = {meta["filename"] for meta in metadata}
-    new_files = [blob for blob in blobs if not blob.name.endswith("/") and Path(blob.name).name not in indexed_files]
+    if full_reindex_needed:
+        # --- Corrected Logging ---
+        logger.warning("Inconsistency detected! Performing a full re-index for the following reasons:")
+        if stale_files_to_remove:
+            logger.warning(f"- Stale files found in index but not in GCS: {stale_files_to_remove}")
+        if is_count_mismatched:
+            logger.warning(f"- Mismatched counts: FAISS={faiss_index.ntotal}, Chunks={len(chunks)}, Metadata={len(metadata)}")
+        # --- End Corrected Logging ---
 
-    if not new_files:
-        return {"message": "All GCS documents already indexed."}
+        # ... (The rest of the full re-index logic is the same)
+        initialize_index()
+        all_chunks = []
+        all_metadata = []
+        
+        for blob in gcs_blobs:
+            filename = Path(blob.name).name
+            if not filename: continue
 
-    new_count = 0
-    for blob in new_files:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir) / Path(blob.name).name
-            blob.download_to_filename(str(temp_path))
-            try:
-                text = extract_text_from_file(temp_path)
-                text_chunks = chunk_text(text)
-                if not text_chunks:
-                    logger.warning(f"No text chunks generated for {blob.name}. Skipping indexing.")
-                    continue
+            logger.info(f"[Full Re-index] Processing: {filename}")
+            with tempfile.TemporaryDirectory() as temp_dir:
+                temp_path = Path(temp_dir) / filename
+                try:
+                    blob.download_to_filename(str(temp_path))
+                    text = extract_text_from_file(temp_path)
+                    text_chunks = chunk_text(text)
+                    
+                    if text_chunks:
+                        for chunk in text_chunks:
+                            all_chunks.append(chunk)
+                            all_metadata.append({"filename": filename})
+                except Exception as e:
+                    logger.error(f"[Full Re-index] Failed to process {filename}: {e}", exc_info=True)
 
-                embeddings = await get_embeddings(text_chunks)
-                if embeddings.size == 0:
-                    logger.warning(f"No embeddings generated for {blob.name}. Skipping indexing.")
-                    continue
+        if not all_chunks:
+            logger.info("Full re-index complete. No documents found to index.")
+            save_vector_db_to_gcs()
+            return {"message": "Full re-index complete. No documents found in GCS."}
 
-                start_index = len(chunks)
-                ids = np.arange(start_index, start_index + len(text_chunks)).astype("int64")
-                faiss_index.add_with_ids(embeddings, ids) # type: ignore
-                for i, chunk in enumerate(text_chunks):
-                    chunks.append(chunk)
-                    metadata.append({"id": start_index + i, "filename": Path(blob.name).name})
-                new_count += 1
-            except Exception as e:
-                logger.error(f"Error processing GCS file {blob.name} during refresh: {e}", exc_info=True)
-                # Continue to next file even if one fails
+        logger.info(f"Generating embeddings for {len(all_chunks)} total chunks... (This may take several minutes on a CPU)")
+        all_embeddings = await get_embeddings(all_chunks)
+        new_ids = np.arange(len(all_chunks)).astype("int64")
+        faiss_index.add_with_ids(all_embeddings, new_ids)
+        
+        for i, meta in enumerate(all_metadata):
+            meta['id'] = i
+        
+        chunks = all_chunks
+        metadata = all_metadata
+        
+        save_vector_db_to_gcs()
+        logger.info(f"Full re-index complete. Total chunks: {len(chunks)}")
+        return {"message": f"Full re-index complete. Processed {len(gcs_filenames)} documents. Total chunks: {len(chunks)}."}
 
-    save_vector_db_to_gcs()
-    return {"message": f"Indexed {new_count} new document(s). Total chunks: {len(chunks)}"}
+    elif new_files_to_add:
+        # (This part of the function remains the same as before)
+        logger.info(f"No inconsistencies found. Adding {len(new_files_to_add)} new document(s).")
+        # ... (rest of the incremental add logic)
+        new_count = 0
+        blobs_to_add = [b for b in gcs_blobs if Path(b.name).name in new_files_to_add]
+        for blob in blobs_to_add:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                temp_path = Path(temp_dir) / Path(blob.name).name
+                blob.download_to_filename(str(temp_path))
+                try:
+                    text = extract_text_from_file(temp_path)
+                    text_chunks = chunk_text(text)
+                    if not text_chunks:
+                        continue
+                    embeddings = await get_embeddings(text_chunks)
+                    if embeddings.size == 0:
+                        continue
+                    start_index = len(chunks)
+                    ids = np.arange(start_index, start_index + len(text_chunks)).astype("int64")
+                    faiss_index.add_with_ids(embeddings, ids)
+                    for i, chunk in enumerate(text_chunks):
+                        chunks.append(chunk)
+                        metadata.append({"id": start_index + i, "filename": Path(blob.name).name})
+                    new_count += 1
+                except Exception as e:
+                    logger.error(f"Error processing new file {blob.name}: {e}", exc_info=True)
+        if new_count > 0:
+            save_vector_db_to_gcs()
+        return {"message": f"Refresh complete. Indexed {new_count} new document(s). Total chunks: {len(chunks)}"}
+
+    else:
+        logger.info("Refresh complete. No changes detected. Index is up to date.")
+        return {"message": "All GCS documents are already indexed and consistent."}
 
 @app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document", tags=["Search AI"])
 async def upload_file(file: UploadFile = File(...)):
@@ -783,62 +979,21 @@ def list_documents():
     return [{"filename": fname, "chunk_ids": ids, "total_chunks": len(ids)} for fname, ids in docs.items()]
 
 @app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings", tags=["Document Management"])
-async def delete_document(filename: str):
-    try:
-        sanitized_filename = sanitize_filename(filename)
+async def delete_document(filename: str, background_tasks: BackgroundTasks):
+    """
+    Responds immediately and schedules a background task to delete a document
+    and rebuild the search index.
+    """
+    sanitized_filename = sanitize_filename(filename)
 
-        # Find all metadata entries for the given filename
-        document_metadata_entries = [meta for meta in metadata if meta.get('filename') == sanitized_filename]
+    if not any(meta.get('filename') == sanitized_filename for meta in metadata):
+        raise HTTPException(status_code=404, detail=f"Document '{sanitized_filename}' not found.")
 
-        if not document_metadata_entries:
-            raise HTTPException(status_code=404, detail=f"Document '{sanitized_filename}' not found.")
+    background_tasks.add_task(rebuild_index_and_cleanup_task, sanitized_filename)
 
-        ids_to_remove = np.array([meta['id'] for meta in document_metadata_entries if 'id' in meta], dtype='int64')
-
-        if ids_to_remove.size > 0 and faiss_index is not None:
-            # remove_ids returns the number of vectors removed.
-            # It is not an error to remove non-existent IDs.
-            num_removed = faiss_index.remove_ids(ids_to_remove)
-            if num_removed > 0:
-                logger.info(f"Removed {num_removed} vectors from FAISS index for document '{sanitized_filename}'.")
-            else:
-                logger.warning(f"Attempted to remove vectors for '{sanitized_filename}', but no matching vectors were found in the index.")
-
-        # Rebuild chunks and metadata lists, excluding the deleted document's data
-        ids_to_remove_set = set(ids_to_remove)
-        new_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i].get('id') not in ids_to_remove_set]
-        new_metadata = [meta for meta in metadata if meta.get('id') not in ids_to_remove_set]
-
-
-        # Update global lists
-        chunks[:] = new_chunks
-        metadata[:] = new_metadata
-
-        save_vector_db_to_gcs()
-
-        try:
-            client = get_gcs_client()
-            bucket = client.bucket(GCS_BUCKET_NAME)
-            blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
-            blob = bucket.blob(blob_path)
-            if blob.exists():
-                blob.delete()
-                logger.info(f"Deleted original document from GCS: {blob_path}")
-            else:
-                logger.warning(f"Original document not found in GCS for deletion: {blob_path}. It might have been a crawled URL.")
-        except NotFound:
-            logger.warning(f"Original document not found in GCS for deletion: {blob_path}")
-        except Exception as e:
-            logger.error(f"Failed to delete document from GCS: {e}")
-            raise HTTPException(status_code=500, detail="Failed to delete document from cloud storage.")
-
-        return {"message": f"Document '{sanitized_filename}' and its associated data have been successfully deleted. Remaining chunks: {len(chunks)}"}
-    except HTTPException as e:
-        logger.error(f"HTTP exception during deletion: {e.detail}")
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error during deletion: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="An internal server error occurred.")
+    return {
+        "message": f"Deletion of '{sanitized_filename}' initiated. Index rebuild will run in the background."
+    }
 
 @app.get("/download/{filename}", summary="Download or view a document from GCS", tags=["Document Management"])
 async def download_document(filename: str, background_tasks: BackgroundTasks):
@@ -1113,59 +1268,21 @@ def get_website_url(identifier: str):
     raise HTTPException(status_code=404, detail=f"No source URL found for identifier '{identifier}'.")
 
 @app.delete("/website/{website}", summary="Delete a Website's Embeddings", tags=["Website"])
-async def delete_website(website: str):
+async def delete_website(website: str, background_tasks: BackgroundTasks):
     """
-    Finds and deletes all chunks, embeddings, and the source document
-    associated with a specific crawled website URL or its generated filename.
+    Responds immediately and schedules a background task to delete all data
+    associated with a crawled website URL or its generated filename.
     """
-    try:
-        website_metadata_entries = [
-            meta for meta in metadata
-            if meta.get('source_url') == website or meta.get('filename') == website
-        ]
+    # Quick check to see if the website data exists before starting a task
+    if not any(meta.get('source_url') == website or meta.get('filename') == website for meta in metadata):
+        raise HTTPException(status_code=404, detail=f"Website or document '{website}' not found.")
 
-        if not website_metadata_entries:
-            raise HTTPException(status_code=404, detail=f"Website or document '{website}' not found.")
+    # Schedule the background task
+    background_tasks.add_task(rebuild_after_website_delete_task, website)
 
-        ids_to_remove = np.array([meta['id'] for meta in website_metadata_entries if 'id' in meta], dtype='int64')
-        filenames_to_delete = {meta['filename'] for meta in website_metadata_entries if 'filename' in meta}
-
-        if ids_to_remove.size > 0 and faiss_index is not None:
-            num_removed = faiss_index.remove_ids(ids_to_remove)
-            if num_removed > 0:
-                logger.info(f"Removed {num_removed} vectors from FAISS index for '{website}'.")
-            else:
-                logger.warning(f"Attempted to remove vectors for '{website}', but no matching vectors were found in the index.")
-
-        ids_to_remove_set = set(ids_to_remove)
-        new_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i].get('id') not in ids_to_remove_set]
-        new_metadata = [meta for meta in metadata if meta.get('id') not in ids_to_remove_set]
-
-        chunks[:] = new_chunks
-        metadata[:] = new_metadata
-
-        save_vector_db_to_gcs()
-
-        try:
-            client = get_gcs_client()
-            bucket = client.bucket(GCS_BUCKET_NAME)
-            for fname in filenames_to_delete:
-                blob_path = f"{GCS_DOCS_PREFIX}{fname}"
-                blob = bucket.blob(blob_path)
-                if blob.exists():
-                    blob.delete()
-                    logger.info(f"Deleted original crawled document from GCS: {blob_path}")
-        except Exception as e:
-            logger.error(f"Failed to delete one or more source documents from GCS: {e}")
-
-
-        return {"message": f"Data for '{website}' has been successfully deleted. Remaining chunks: {len(chunks)}"}
-    except HTTPException as e:
-        logger.error(f"HTTP exception during website deletion: {e.detail}")
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error during website deletion: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="An internal server error occurred during website deletion.")
+    return {
+        "message": f"Deletion for '{website}' initiated. The index will be rebuilt in the background."
+    }
     
 # --- AI Training --- #
 

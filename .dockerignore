@@ -47,3 +47,5 @@ templates/
 .vscode/
 *.DS_Store
 
+testing/
+AddWhileTesting.txt
