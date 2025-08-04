@@ -49,3 +49,4 @@ templates/
 
 testing/
 AddWhileTesting.txt
+vector_store/

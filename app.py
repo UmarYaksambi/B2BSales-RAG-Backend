@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 # --- Configuration ---
 GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "spikedai-bucket-one")
-VECTOR_DB_DIR = Path("./vector_db")
+VECTOR_DB_DIR = Path("./vector_store")
 
 # Ensure necessary local cache directory exists at startup
 VECTOR_DB_DIR.mkdir(exist_ok=True)
@@ -450,6 +450,16 @@ def extract_text_from_file(file_path: Path) -> str:
                     if hasattr(shape, "text_frame") and shape.text_frame is not None and hasattr(shape.text_frame, "text") and shape.text_frame.text and shape.text_frame.text.strip() # type: ignore
                 ]
                 if slide_text: text += "\n".join(slide_text) + "\n"
+        elif ext == ".html":
+            logger.info(f"Extracting text from crawled HTML file: {file_path.name}")
+            html_content = file_path.read_text(encoding='utf-8')
+            extracted_text = extract(html_content, include_comments=False, include_tables=True)
+            if extracted_text:
+                text = extracted_text
+            else:
+                logger.warning(f"Trafilatura returned no content for {file_path.name}, falling back to BeautifulSoup.")
+                soup = BeautifulSoup(html_content, 'html.parser')
+                text = soup.get_text(separator='\n', strip=True)
         else:
             raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
 
@@ -501,8 +511,10 @@ async def rebuild_index_and_cleanup_task(sanitized_filename: str):
             
         # Now this assignment correctly modifies the global variables
         faiss_index = new_faiss_index
-        chunks = remaining_chunks
-        metadata = remaining_metadata
+        chunks.clear()
+        chunks.extend(remaining_chunks)
+        metadata.clear()
+        metadata.extend(remaining_metadata)
 
     save_vector_db_to_gcs()
 
@@ -562,8 +574,10 @@ async def rebuild_after_website_delete_task(website_identifier: str):
             meta_item['id'] = i
 
         faiss_index = new_faiss_index
-        chunks = remaining_chunks
-        metadata = remaining_metadata
+        chunks.clear()
+        chunks.extend(remaining_chunks)
+        metadata.clear()
+        metadata.extend(remaining_metadata)
 
     # 4. Save the new, correct state to GCS
     save_vector_db_to_gcs()
@@ -741,7 +755,6 @@ async def refresh_index():
             logger.warning(f"- Mismatched counts: FAISS={faiss_index.ntotal}, Chunks={len(chunks)}, Metadata={len(metadata)}")
         # --- End Corrected Logging ---
 
-        # ... (The rest of the full re-index logic is the same)
         initialize_index()
         all_chunks = []
         all_metadata = []
@@ -1247,7 +1260,8 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
         logger.warning("Empty HTML received")
         raise HTTPException(status_code=404, detail="No HTML content found at the URL.")
 
-    extracted = extract(
+    extracted = await asyncio.to_thread(
+        extract,
         html,
         include_comments=True,
         include_tables=True,
@@ -1269,35 +1283,30 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
     if not text:
         raise HTTPException(status_code=422, detail="No readable text found from the URL.")
 
-    # Use fallback metadata if missing from trafilatura's output
+    # Fallback metadata logic remains the same
     fallback_data = fallback_metadata(html)
     data["title"] = data.get("title") or fallback_data.get("title")
     data["author"] = data.get("author") or fallback_data.get("author")
     data["date"] = data.get("date") or fallback_data.get("date")
-    # data["raw_text"] = data.get("raw_text") # Trafilatura usually provides this
-    # data["source"] = data.get("source") # Trafilatura usually provides this
 
-    # --- Chunking and Embedding ---
+    # Chunking and embedding logic remains the same
     text_chunks = chunk_text(text)
     if not text_chunks:
         raise HTTPException(status_code=400, detail="Failed to create text chunks from crawled content.")
 
+    # The get_embeddings function already correctly uses asyncio.to_thread for the model computation
     new_embeddings = await get_embeddings(text_chunks)
     if new_embeddings.size == 0:
         raise HTTPException(status_code=500, detail="Failed to generate embeddings from crawled content.")
 
-    # Generate sanitized filename from URL's hostname and a UUID for uniqueness
+    # Filename generation logic remains the same
     parsed = urlparse(url)
-    # Ensure hostname is clean for filename, replace dots with underscores
     clean_hostname = re.sub(r'[^a-zA-Z0-9_\-]', '_', parsed.hostname or "unknown_host")
     sanitized_filename = f"crawled_{clean_hostname}_{uuid4().hex[:8]}.html"
-
-    # Check for duplicate sanitized filename (highly unlikely with UUID, but good practice)
     if any(meta.get('filename') == sanitized_filename for meta in metadata):
-        # If by some cosmic chance, retry with a new UUID or add a timestamp
         sanitized_filename = f"crawled_{clean_hostname}_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:4]}.html"
 
-
+    # Indexing logic remains the same
     start_index = len(chunks)
     ids_to_add = np.arange(start_index, start_index + len(text_chunks)).astype('int64')
     faiss_index.add_with_ids(new_embeddings, ids_to_add)  # type: ignore
@@ -1307,18 +1316,33 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
         chunks.append(chunk)
         metadata.append({"id": chunk_id, "filename": sanitized_filename, "source_url": url})
 
-    save_vector_db_to_gcs()
+    # FIX 2: Offload the synchronous GCS save operation for the vector DB to a thread.
+    await asyncio.to_thread(save_vector_db_to_gcs)
 
-    with tempfile.NamedTemporaryFile(suffix=".html", delete=False) as tmp_html_file:
-        tmp_html_file.write(html.encode('utf-8'))
-        temp_html_path = Path(tmp_html_file.name)
+    # FIX 3: Use aiofiles for async file writing and offload the GCS upload for the raw HTML.
+    temp_html_path = None
+    try:
+        # Create a temporary file to write the raw HTML to.
+        # Using a context manager for a temporary file path.
+        with tempfile.NamedTemporaryFile(suffix=".html", delete=False, mode='w', encoding='utf-8') as tmp_html_file:
+            temp_html_path = Path(tmp_html_file.name)
+        
+        # Asynchronously write the HTML content to the temporary file.
+        async with aiofiles.open(temp_html_path, 'w', encoding='utf-8') as f:
+            await f.write(html)
 
-    client = get_gcs_client()
-    bucket = client.bucket(GCS_BUCKET_NAME)
-    blob = bucket.blob(f"{GCS_DOCS_PREFIX}{sanitized_filename}")
-    blob.upload_from_filename(str(temp_html_path))
-    logger.info(f"Uploaded raw crawled HTML to gs://{GCS_BUCKET_NAME}/{blob.name}")
-    os.remove(temp_html_path)
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(f"{GCS_DOCS_PREFIX}{sanitized_filename}")
+        
+        # Offload the blocking GCS upload operation to a thread.
+        await asyncio.to_thread(blob.upload_from_filename, str(temp_html_path))
+        
+        logger.info(f"Uploaded raw crawled HTML to gs://{GCS_BUCKET_NAME}/{blob.name}")
+    finally:
+        # Clean up the temporary file afterwards.
+        if temp_html_path and os.path.exists(temp_html_path):
+            os.remove(temp_html_path)
 
     return CrawlResponse(
         url=request.url,
@@ -1376,8 +1400,6 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 DOCUMENT_STORE = Path("document_store")
 DOCUMENT_STORE.mkdir(exist_ok=True)
 
-# Note: AUDIO_UPLOAD_DIR no longer needed since we use Web Speech API
-
 # Pydantic Models
 class DocumentType(str, Enum):
     proposal = "proposal"
@@ -1388,12 +1410,16 @@ class DocumentType(str, Enum):
 class DifficultyLevel(str, Enum):
     easy = "Easy"
     medium = "Medium"
-    hard = "Hard"
+    # Removed hard difficulty level
 
 class Persona(str, Enum):
     technical_lead = "Technical Lead"
     business_manager = "Business Manager"
     c_suite_executive = "C-Suite Executive"
+
+class AIMode(str, Enum):
+    auto = "AI Auto"
+    custom = "AI Custom"
 
 class DocumentHeading(BaseModel):
     section: str
@@ -1437,13 +1463,16 @@ class GenerateQuestionsRequest(BaseModel):
     objective: str
     document_filenames: List[str]
     max_questions: int = 15
-    difficulty_levels: List[DifficultyLevel] = [DifficultyLevel.easy, DifficultyLevel.medium, DifficultyLevel.hard]
+    difficulty_levels: List[DifficultyLevel] = [DifficultyLevel.easy, DifficultyLevel.medium]
+    ai_mode: AIMode = AIMode.auto
+    custom_instructions: Optional[str] = None
 
 class GenerateQuestionsResponse(BaseModel):
     questions: List[GeneratedQuestion]
     status: str
     document_count: int
     persona: str
+    total_available: int  # New field to show available questions
 
 class Document(BaseModel):
     filename: str
@@ -1467,13 +1496,13 @@ class AskRequestTrain(BaseModel):
     include_followups: bool = True
     include_sales_questions: bool = True
 
-class SourceTrain(BaseModel):
+class Source(BaseModel):
     filename: str
     url: Optional[str] = None
 
 class IdealAnswerResponse(BaseModel):
     answer: str
-    sources: List[SourceTrain]
+    sources: List[Source]
     follow_up_questions: List[str]
     sales_followups: List[str]
 
@@ -1520,6 +1549,19 @@ async def call_groq_llm(prompt: str, system_prompt: str = None, max_tokens: int 
         print(f"LLM call error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"LLM call failed: {str(e)}")
 
+async def extract_text_from_file_train(file: UploadFile) -> str:
+    """Extract text content from uploaded files"""
+    content = await file.read()
+    
+    if file.filename.endswith('.pdf'):
+        return extract_pdf_text(content)
+    elif file.filename.endswith('.docx'):
+        return extract_docx_text(content)
+    elif file.filename.endswith('.txt'):
+        return content.decode('utf-8')
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported file type")
+
 def extract_pdf_text(content: bytes) -> str:
     """Extract text from PDF"""
     try:
@@ -1541,17 +1583,6 @@ def extract_docx_text(content: bytes) -> str:
         return text
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error extracting DOCX text: {str(e)}")
-
-def extract_text_from_file_train(filename: str, content: bytes) -> str:
-    """Extract text content from uploaded file content"""
-    if filename.endswith('.pdf'):
-        return extract_pdf_text(content)
-    elif filename.endswith('.docx'):
-        return extract_docx_text(content)
-    elif filename.endswith('.txt'):
-        return content.decode('utf-8')
-    else:
-        raise HTTPException(status_code=400, detail="Unsupported file type")
 
 def chunk_text_train(text: str, chunk_size: int = 1000) -> List[str]:
     """Split text into chunks for processing"""
@@ -1597,63 +1628,56 @@ def parse_json_from_llm_response(response: str) -> dict:
 
 # API Endpoints
 
-# app.py - NEW CODE
-
-@app.post("/train/upload", response_model=UploadResponseTrain, tags=["AI Training"])
-async def train_upload_document(file: UploadFile = File(...)):
-    """Uploads a document for AI training sessions."""
-    filename = sanitize_filename(file.filename or "unknown.tmp")
-    if filename in documents_db:
-        raise HTTPException(status_code=409, detail=f"Document '{filename}' already exists.")
-    
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
+@app.post("/train/upload", response_model=UploadResponseTrain)
+async def upload_document(file: UploadFile = File(...)):
+    """Upload and process document"""
     try:
-        def _extract():
-            ext = Path(filename).suffix.lower()
-            if ext == '.pdf':
-                reader = PyPDF2.PdfReader(BytesIO(content))
-                return "".join(page.extract_text() for page in reader.pages if page.extract_text())
-            elif ext == '.docx':
-                return "\n".join(p.text for p in docx.Document(BytesIO(content)).paragraphs if p.text)
-            elif ext == '.txt':
-                return content.decode('utf-8', errors='ignore')
-            else:
-                raise HTTPException(status_code=400, detail="Unsupported file type for training. Use PDF, DOCX, or TXT.")
+        print(f"Uploading file: {file.filename}")
         
-        text_content = await asyncio.to_thread(_extract)
-        if not text_content:
-            raise HTTPException(status_code=422, detail="No text could be extracted from the document.")
-
-    except HTTPException:
-        raise
+        # Extract text content
+        text_content = await extract_text_from_file_train(file)
+        
+        # Chunk the content
+        chunks = chunk_text_train(text_content)
+        
+        # Store document info
+        doc_info = Document(
+            filename=file.filename,
+            chunk_ids=[f"{file.filename}_chunk_{i}" for i in range(len(chunks))],
+            total_chunks=len(chunks),
+            upload_date=datetime.now(),
+            file_size=len(text_content),
+            file_type=file.content_type or "unknown",
+            extractedTopics=[],
+            keyFeatures=[],
+            documentType=DocumentType.general,
+            extractedHeadings=[]
+        )
+        
+        documents_db[file.filename] = doc_info
+        document_chunks[file.filename] = chunks
+        document_content[file.filename] = text_content
+        
+        # Save file to disk
+        file_path = UPLOAD_DIR / file.filename
+        async with aiofiles.open(file_path, 'wb') as f:
+            file.file.seek(0)
+            content = await file.read()
+            await f.write(content)
+        
+        print(f"Upload successful: {file.filename}, {len(chunks)} chunks")
+        
+        return UploadResponseTrain(
+            filename=file.filename,
+            chunks_added=len(chunks),
+            total_chunks=len(chunks)
+        )
+    
     except Exception as e:
-        logger.error(f"Error extracting text during training upload: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Error extracting text: {e}")
+        print(f"Upload error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
-    chunks = chunk_text_train(text_content)
-    doc_info = Document(
-        filename=filename,
-        chunk_ids=[f"{filename}_chunk_{i}" for i in range(len(chunks))],
-        total_chunks=len(chunks),
-        upload_date=datetime.now(timezone.utc),
-        file_size=len(content),
-        file_type=file.content_type or "application/octet-stream"
-    )
-    documents_db[filename] = doc_info
-    document_content[filename] = text_content
-
-    file_path = UPLOAD_DIR / filename
-    async with aiofiles.open(file_path, 'wb') as f:
-        await f.write(content)
-        
-    return UploadResponseTrain(
-        filename=filename, chunks_added=len(chunks), total_chunks=len(chunks)
-    )
-
-@app.get("/train/documents", tags=["AI Training"])
+@app.get("/train/documents")
 async def get_documents():
     """Get list of uploaded documents with analysis data"""
     return [
@@ -1669,7 +1693,7 @@ async def get_documents():
         for doc in documents_db.values()
     ]
 
-@app.post("/train/analyze-document", response_model=DocumentAnalysis, tags=["AI Training"])
+@app.post("/train/analyze-document", response_model=DocumentAnalysis)
 async def analyze_document(request: AnalyzeDocumentRequest):
     """Analyze document using Groq LLM"""
     print(f"Analyzing document: {request.filename}")
@@ -1735,24 +1759,41 @@ Return only the JSON response."""
             extractedHeadings=[]
         )
 
-@app.post("/train/compare-answers", response_model=CompareResponse, tags=["AI Training"])
+@app.post("/train/compare-answers", response_model=CompareResponse)
 async def compare_answers(request: CompareAnswersRequest):
-    """Compare user answer with ideal answer using Groq LLM"""
+    """Compare user answer with ideal answer using Groq LLM - IMPROVED SCORING SYSTEM"""
     print(f"Comparing answers for question: {request.original_question[:50]}...")
     
-    system_prompt = """You are an expert sales trainer and evaluator. Compare the user's answer to the ideal answer and provide detailed feedback.
-    
-    Return your response as a JSON object with this exact structure:
-    {
-        "score": 8,
-        "coverage": "80%",
-        "key_points_missed": ["point1", "point2"],
-        "feedback": "detailed feedback text",
-        "strengths": ["strength1", "strength2"],
-        "improvements": ["improvement1", "improvement2"],
-        "confidence_level": 85,
-        "response_time": response_time_in_seconds
-    }"""
+    system_prompt = """You are an expert sales trainer and evaluator. Your job is to fairly assess sales professionals' knowledge and communication skills.
+
+SCORING GUIDELINES (Use the full 0-10 range strategically):
+- Score 9-10: Answer demonstrates excellent understanding, covers nearly all key points (80%+), uses specific examples, shows confident knowledge
+- Score 7-8: Answer shows good understanding, covers most important points (60-79%), demonstrates solid knowledge with minor gaps
+- Score 5-6: Answer shows basic understanding, covers some key points (40-59%), demonstrates effort but missing important details
+- Score 3-4: Answer shows limited understanding, covers few key points (20-39%), basic effort but significant knowledge gaps
+- Score 1-2: Answer shows minimal understanding, covers very few points (<20%), demonstrates confusion or major misconceptions
+- Score 0: No meaningful content, completely incorrect, nonsensical, or no attempt to answer
+
+EVALUATION CRITERIA:
+1. Accuracy: How correct is the information provided?
+2. Completeness: How much of the ideal answer is covered?
+3. Clarity: How well is the information communicated?
+4. Specificity: Use of concrete examples and details from documents
+5. Sales relevance: Appropriate for the sales context
+
+Be precise with scoring - use the full range and don't cluster around 6-8. Give 9-10 for truly excellent answers that show 80%+ correctness.
+
+Return your response as a JSON object with this exact structure:
+{
+    "score": 8,
+    "coverage": "75%",
+    "key_points_missed": ["point1", "point2"],
+    "feedback": "detailed feedback explaining the score",
+    "strengths": ["strength1", "strength2"],
+    "improvements": ["improvement1", "improvement2"],
+    "confidence_level": 85,
+    "response_time": response_time_in_seconds
+}"""
     
     prompt = f"""Compare these answers for the question: "{request.original_question}"
 
@@ -1764,14 +1805,19 @@ IDEAL ANSWER:
 
 RESPONSE TIME: {request.response_time} seconds
 
-Evaluate:
-1. Accuracy and completeness (score 1-10)
-2. Coverage percentage
-3. Key points missed (maximum 3 items)
-4. Detailed feedback
-5. Strengths in the answer (maximum 3 items)
-6. Areas for improvement (maximum 3 items)
-7. Confidence level in evaluation (0-100)
+Evaluate using the full 0-10 scoring scale:
+1. Calculate accuracy percentage based on correct information vs ideal answer
+2. If 80%+ correct content → Score 8-10 (9-10 for excellent presentation)
+3. If 60-79% correct → Score 7-8
+4. If 40-59% correct → Score 5-6
+5. If 20-39% correct → Score 3-4
+6. If <20% correct or nonsensical → Score 0-2
+
+Provide specific feedback on:
+- What was accurate and well-explained
+- What key points were missed
+- How to improve for next time
+- Communication quality
 
 Return only the JSON response."""
     
@@ -1789,19 +1835,19 @@ Return only the JSON response."""
         print(f"Comparison error: {str(e)}")
         # Fallback analysis
         return CompareResponse(
-            score=7,
-            coverage="70%",
+            score=5,
+            coverage="50%",
             key_points_missed=["Analysis in progress"],
-            feedback="Your answer shows good understanding. The AI evaluation system is processing your response.",
+            feedback="The AI is processing your response. Your answer shows understanding but could be more detailed.",
             strengths=["Clear communication", "Good effort"],
             improvements=["Add more specific details", "Include concrete examples"],
             confidence_level=60,
             response_time=request.response_time
         )
 
-@app.post("/train/generate-questions-llm", response_model=GenerateQuestionsResponse, tags=["AI Training"])
+@app.post("/train/generate-questions-llm", response_model=GenerateQuestionsResponse)
 async def generate_questions_llm(request: GenerateQuestionsRequest):
-    """Generate questions using Groq LLM based on documents and persona"""
+    """Generate EASY and MEDIUM questions using Groq LLM based on documents and persona"""
     print(f"Generating questions for {request.persona} with {len(request.document_filenames)} documents")
     
     # Get content from selected documents
@@ -1810,81 +1856,186 @@ async def generate_questions_llm(request: GenerateQuestionsRequest):
     
     for filename in request.document_filenames:
         if filename in document_content:
-            selected_content += f"\n\n=== {filename} ===\n{document_content[filename][:2000]}"
+            # Use more content for better question generation
+            selected_content += f"\n\n=== {filename} ===\n{document_content[filename][:3000]}"
             available_docs.append(filename)
     
     if not selected_content:
         raise HTTPException(status_code=400, detail="No valid documents found")
     
-    system_prompt = f"""You are an expert sales trainer creating questions for {request.persona} persona.
-    
-    Focus areas for {request.persona}:
-    - Technical Lead: Architecture, integrations, technical specifications, implementation details
-    - Business Manager: ROI, business value, timelines, use cases, competitive advantages  
-    - C-Suite Executive: Strategic impact, scalability, risk management, long-term vision
-    
-    Return ONLY a JSON object with this structure:
-    {{
-        "questions": [
-            {{
-                "question": "detailed question text",
-                "difficulty_level": "Easy|Medium|Hard",
-                "focus_area": "specific focus area",
-                "document_references": ["doc1.pdf"],
-                "question_id": "unique_id"
-            }}
-        ]
-    }}"""
-    
-    prompt = f"""Meeting Objective: {request.objective}
+    # Build system prompt based on AI mode with enhanced custom instruction handling
+    if request.ai_mode == AIMode.custom and request.custom_instructions:
+        custom_instruction = f"""
 
-Generate {request.max_questions} questions for {request.persona} based on these documents:
+CRITICAL CUSTOM INSTRUCTIONS: {request.custom_instructions}
+
+MANDATORY: You MUST follow these custom instructions strictly. Search the document content for information that directly relates to these instructions. Generate questions ONLY about the topics, themes, or areas mentioned in the custom instructions above.
+
+CUSTOM INSTRUCTION COMPLIANCE:
+1. Read the custom instructions carefully
+2. Search through ALL document content to find sections that match these instructions
+3. Create questions based ONLY on the content that relates to the custom instructions
+4. If the custom instructions mention specific topics (like "how to show up for colleagues"), find those exact topics in the documents
+5. Ignore any content in the documents that doesn't relate to the custom instructions
+6. ALL questions must be directly tied to what the custom instructions are asking for
+
+IMPORTANT: If you cannot find enough content in the documents that matches the custom instructions, generate fewer questions rather than creating questions about unrelated topics."""
+    else:
+        custom_instruction = ""
+    
+    if request.ai_mode == AIMode.custom and request.custom_instructions:
+        system_prompt = f"""You are an expert sales trainer creating targeted questions based on SPECIFIC CUSTOM INSTRUCTIONS.
+
+CRITICAL PRIORITY: Follow the custom instructions exactly. The user has specified exactly what they want to practice.
+
+CUSTOM INSTRUCTIONS COMPLIANCE:
+- ONLY create questions about topics mentioned in the custom instructions
+- Search the documents for content that matches the custom instructions
+- If custom instructions say "ask about X", then ALL questions must be about X
+- Ignore document content that doesn't relate to the custom instructions
+- Generate fewer questions if needed to stay on topic
+
+DIFFICULTY GUIDELINES (NO HARD QUESTIONS):
+- Easy (60% of questions): Direct facts about the custom instruction topics
+- Medium (40% of questions): Simple applications of the custom instruction topics
+
+{custom_instruction}
+
+Return ONLY a JSON object with this structure:
+{{
+    "questions": [
+        {{
+            "question": "question directly related to custom instructions",
+            "difficulty_level": "Easy|Medium",
+            "focus_area": "area from custom instructions",
+            "document_references": ["doc1.pdf"],
+            "question_id": "unique_id"
+        }}
+    ]
+}}"""
+    else:
+        system_prompt = f"""You are an expert sales trainer creating practical questions for {request.persona} persona.
+
+DIFFICULTY GUIDELINES (NO HARD QUESTIONS):
+- Easy (60% of questions): Direct facts from documents, basic "what is" questions, obvious benefits
+- Medium (40% of questions): Simple applications, straightforward comparisons, basic problem-solving
+
+Focus areas for {request.persona}:
+- Technical Lead: Basic architecture concepts, simple integrations, clear specifications, implementation basics
+- Business Manager: Clear ROI, obvious use cases, simple timelines, basic advantages, cost benefits
+- C-Suite Executive: Straightforward impact, simple scalability, basic risk factors, business value
+
+QUESTION CHARACTERISTICS:
+- Questions must be answerable using information directly from the provided documents
+- Focus on practical sales scenarios the persona would actually encounter
+- Use clear, professional language appropriate for sales conversations
+- Avoid trick questions, complex technical jargon, or scenarios requiring external knowledge
+- Ensure questions test document knowledge, not general industry expertise
+
+Return ONLY a JSON object with this structure:
+{{
+    "questions": [
+        {{
+            "question": "clear, professional question text",
+            "difficulty_level": "Easy|Medium",
+            "focus_area": "specific focus area",
+            "document_references": ["doc1.pdf"],
+            "question_id": "unique_id"
+        }}
+    ]
+}}"""
+    
+    objective_context = f"Meeting Objective: {request.objective}\n\n" if request.objective else ""
+    
+    # Generate more questions initially to allow for selection
+    target_questions = min(request.max_questions + 5, 20)  # Generate a few extra
+    
+    if request.ai_mode == AIMode.custom and request.custom_instructions:
+        prompt = f"""{objective_context}CRITICAL: You must follow the custom instructions exactly. The user wants questions about: "{request.custom_instructions}"
+
+Search through these documents and find content that relates to the custom instructions:
+
+{selected_content}
+
+Generate {target_questions} questions for {request.persona} that are:
+
+1. DIRECTLY related to the custom instructions: "{request.custom_instructions}"
+2. Based ONLY on document content that matches the custom instructions
+3. Answerable from the documents
+4. Appropriate for {request.persona} persona
+5. Mix of Easy (60%) and Medium (40%) difficulty levels
+
+CRITICAL RULE: If the custom instructions mention specific topics (like "showing up for colleagues"), ALL questions must be about those exact topics found in the documents. Do NOT create questions about other document content.
+
+If you cannot find enough relevant content in the documents that matches the custom instructions, generate fewer questions rather than going off-topic.
+
+Return only the JSON response with questions that match the custom instructions."""
+    else:
+        prompt = f"""{objective_context}Generate {target_questions} practical sales questions for {request.persona} based on these documents:
 
 {selected_content}
 
 Create questions that:
-1. Test knowledge of the document content
-2. Are appropriate for {request.persona} 
-3. Mix difficulty levels: Easy, Medium, Hard
-4. Focus on practical scenarios they might face
+1. Are directly answerable from the document content (look for specific facts, features, benefits)
+2. Focus on information a {request.persona} would need to know in real sales situations
+3. Test understanding of key concepts without requiring deep technical expertise
+4. Use professional language appropriate for client meetings
+5. Cover different aspects of the documents (features, benefits, implementation, etc.)
+6. Mix Easy (60%) and Medium (40%) difficulty levels
+7. Are practical for actual sales conversations
+
+PRIORITY: All questions must be answerable using the provided document content. Do not create questions requiring external knowledge.
 
 Return only the JSON response with the questions array."""
     
     try:
-        response = await call_groq_llm(prompt, system_prompt, max_tokens=3000)
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=4000)
         
         # Parse LLM response as JSON
         questions_data = parse_json_from_llm_response(response)
         
-        # Ensure question_ids are unique
-        for i, q in enumerate(questions_data["questions"]):
+        # Ensure question_ids are unique and limit to requested amount
+        questions = questions_data.get("questions", [])
+        for i, q in enumerate(questions):
             if "question_id" not in q or not q["question_id"]:
                 q["question_id"] = f"q_{uuid.uuid4().hex[:8]}"
         
-        print(f"Generated {len(questions_data['questions'])} questions")
+        # Limit to requested number of questions
+        limited_questions = questions[:request.max_questions]
+        total_available = len(questions)
+        
+        print(f"Generated {len(limited_questions)} questions out of {total_available} available")
         
         return GenerateQuestionsResponse(
-            questions=[GeneratedQuestion(**q) for q in questions_data["questions"]],
+            questions=[GeneratedQuestion(**q) for q in limited_questions],
             status="success",
             document_count=len(available_docs),
-            persona=request.persona.value
+            persona=request.persona.value,
+            total_available=total_available
         )
     
     except Exception as e:
         print(f"Question generation error: {str(e)}")
-        # Fallback questions
+        # Improved fallback questions
         fallback_questions = [
             GeneratedQuestion(
-                question=f"Can you explain the key benefits of our solution for a {request.persona}?",
-                difficulty_level=DifficultyLevel.medium,
-                focus_area="General Benefits",
+                question=f"What are the main benefits of our solution for a {request.persona}?",
+                difficulty_level=DifficultyLevel.easy,
+                focus_area="Solution Benefits",
                 document_references=available_docs,
                 question_id=f"fallback_{uuid.uuid4().hex[:8]}"
             ),
             GeneratedQuestion(
-                question=f"What concerns might a {request.persona} have about implementation?",
+                question=f"How would you explain our solution's value proposition to a client?",
                 difficulty_level=DifficultyLevel.medium,
-                focus_area="Implementation",
+                focus_area="Value Proposition",
+                document_references=available_docs,
+                question_id=f"fallback_{uuid.uuid4().hex[:8]}"
+            ),
+            GeneratedQuestion(
+                question=f"What key features should you highlight when presenting to a {request.persona}?",
+                difficulty_level=DifficultyLevel.easy,
+                focus_area="Key Features",
                 document_references=available_docs,
                 question_id=f"fallback_{uuid.uuid4().hex[:8]}"
             )
@@ -1894,12 +2045,13 @@ Return only the JSON response with the questions array."""
             questions=fallback_questions,
             status="fallback",
             document_count=len(available_docs),
-            persona=request.persona.value
+            persona=request.persona.value,
+            total_available=len(fallback_questions)
         )
 
-@app.post("/train/ask", response_model=IdealAnswerResponse, tags=["AI Training"])
+@app.post("/train/ask", response_model=IdealAnswerResponse)
 async def ask_question(request: AskRequestTrain):
-    """Get ideal answer for a question using available documents"""
+    """Get ideal answer for a question using available documents - CONDENSED BULLET POINTS FORMAT"""
     print(f"Getting ideal answer for: {request.question[:50]}...")
     
     # Find relevant content from all documents
@@ -1910,19 +2062,47 @@ async def ask_question(request: AskRequestTrain):
         # Simple relevance check
         if any(word.lower() in content.lower() for word in request.question.split()):
             relevant_content += f"\n\n=== {filename} ===\n{content[:1500]}"
-            sources.append(SourceTrain(filename=filename))
+            sources.append(Source(filename=filename))
     
-    system_prompt = """You are a knowledgeable sales assistant. Provide comprehensive answers based on the available documents."""
+    # UPDATED SYSTEM PROMPT FOR CONDENSED BULLET POINTS
+    system_prompt = """You are a knowledgeable sales assistant. Provide concise, well-structured answers in bullet point format based on the available documents.
+
+RESPONSE FORMAT REQUIREMENTS:
+- Use clear bullet points (•) for main ideas
+- Keep each bullet point concise (1-2 sentences max)
+- Organize information logically
+- Focus on key facts and actionable insights
+- Avoid lengthy paragraphs
+- Use sub-bullets for supporting details when needed
+- Maximum 5-7 main bullet points per answer
+
+EXAMPLE FORMAT:
+• Main benefit: [brief description]
+• Key feature: [concise explanation]
+• Implementation: [short timeline/process]
+• Cost consideration: [brief details]
+• Next steps: [actionable items]"""
     
+    # UPDATED PROMPT FOR CONDENSED FORMAT
     prompt = f"""Question: {request.question}
 
 Available context:
 {relevant_content}
 
-Provide a detailed, accurate answer based on the available information."""
+Provide a detailed but CONDENSED answer in bullet point format based on the available information.
+
+Requirements:
+1. Structure your response using clear bullet points (•)
+2. Keep each point concise and focused
+3. Cover the most important aspects of the question
+4. Use 5-7 main bullet points maximum
+5. Include specific details from the documents
+6. Make it actionable for sales conversations
+
+Format your response with bullet points, not paragraphs."""
     
     try:
-        response = await call_groq_llm(prompt, system_prompt, max_tokens=2000)
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=1500)  
         
         # Generate follow-up questions
         follow_ups = []
@@ -1942,7 +2122,7 @@ Provide a detailed, accurate answer based on the available information."""
                 "What's your budget range for this solution?"
             ]
         
-        print("Ideal answer generated successfully")
+        print("Condensed ideal answer generated successfully")
         
         return IdealAnswerResponse(
             answer=response,
@@ -1954,7 +2134,7 @@ Provide a detailed, accurate answer based on the available information."""
     except Exception as e:
         print(f"Ask question error: {str(e)}")
         return IdealAnswerResponse(
-            answer="I apologize, but I'm having trouble generating an ideal answer right now. Please try again.",
+            answer="• I apologize, but I'm having trouble generating an ideal answer right now\n• Please try again\n• The system will provide a structured response momentarily",
             sources=sources,
             follow_up_questions=[],
             sales_followups=[]
@@ -2014,6 +2194,7 @@ class ActiveObjection(BaseModel):
     status: str  # "active" or "resolved"
     confidence: float
     context: str
+
 class ParticipantCard(BaseModel):
     speaker: str
     role: str  # "CEO", "CTO", "Manager", "Unknown"
@@ -2043,14 +2224,28 @@ class ParticipantEngagement(BaseModel):
     total_words: int
     segment_count: int
 
-# 🆕 NEW: MEDPIC Progress Model
+# 🆕 NEW: MEDPIC QnA Model
+class MedpicQnA(BaseModel):
+    question: str
+    answer: str
+    timestamp: str
+    speakers: List[str]  # Who was involved in this Q&A
+
+# 🆕 MODIFIED: MEDPIC Progress Model
 class MedpicProgress(BaseModel):
-    metrics: float  # 0-100%
-    economic_buyer: float
-    decision_criteria: float
-    decision_process: float
-    identify_pain: float
-    champion: float
+    metrics: bool
+    economic_buyer: bool
+    decision_criteria: bool
+    decision_process: bool
+    identify_pain: bool
+    champion: bool
+    # Add Q&A details for each category
+    metrics_qna: Optional[MedpicQnA] = None
+    economic_buyer_qna: Optional[MedpicQnA] = None
+    decision_criteria_qna: Optional[MedpicQnA] = None
+    decision_process_qna: Optional[MedpicQnA] = None
+    identify_pain_qna: Optional[MedpicQnA] = None
+    champion_qna: Optional[MedpicQnA] = None
 
 class SentimentAnalysisResponse(BaseModel):
     critical_alerts: List[CriticalAlert]
@@ -2093,12 +2288,15 @@ CRITICAL_TRIGGERS = {
     ]
 }
 
+# 🔧 FIXED: Buying Signal Patterns
 BUYING_SIGNAL_PATTERNS = {
     "pricing": {
         "patterns": [
             r"\b(pricing for \d+|cost for \d+ users|price for \d+ licenses)\b",
             r"\b(what would it cost|how much for|pricing structure)\b",
-            r"\b(budget allocation|budget planning|cost breakdown)\b"
+            r"\b(budget allocation|budget planning|cost breakdown)\b",
+            r"\b(what does it cost|how much does it cost|pricing options)\b",
+            r"\b(cost per user|monthly cost|annual cost|subscription cost)\b"
         ],
         "points": 15
     },
@@ -2106,7 +2304,9 @@ BUYING_SIGNAL_PATTERNS = {
         "patterns": [
             r"\b(implementation timeline|rollout schedule|go live date)\b",
             r"\b(when can we start|start date|launch timeline)\b",
-            r"\b(how quickly|how fast|how soon)\b.*\b(implement|deploy|launch)\b"
+            r"\b(how quickly|how fast|how soon)\b.*\b(implement|deploy|launch)\b",
+            r"\b(timeline for|timeframe|schedule for implementation)\b",
+            r"\b(how long does it take|implementation time|setup time)\b"
         ],
         "points": 20
     },
@@ -2114,7 +2314,9 @@ BUYING_SIGNAL_PATTERNS = {
         "patterns": [
             r"\b(next steps|move forward|proceed with|ready to)\b",
             r"\b(sign the contract|close the deal|finalize)\b",
-            r"\b(approve|approval|sign off|green light)\b"
+            r"\b(approve|approval|sign off|green light)\b",
+            r"\b(make a decision|decide|decision time)\b",
+            r"\b(let's do it|let's go ahead|sounds good)\b"
         ],
         "points": 25
     },
@@ -2122,86 +2324,99 @@ BUYING_SIGNAL_PATTERNS = {
         "patterns": [
             r"\b(love this feature|exactly what we need|perfect solution)\b",
             r"\b(this solves|addresses our|meets our needs)\b",
-            r"\b(integration capabilities|API access|customization)\b"
+            r"\b(integration capabilities|API access|customization)\b",
+            r"\b(this is great|this works well|impressive)\b",
+            r"\b(feature set|functionality|capabilities)\b"
         ],
         "points": 10
     },
     "team_expansion": {
         "patterns": [
             r"\b(add more users|expand to team|scale up)\b",
-            r"\b(enterprise plan|additional licenses|more seats)\b"
+            r"\b(enterprise plan|additional licenses|more seats)\b",
+            r"\b(team size|number of users|user count)\b",
+            r"\b(company wide|organization wide|all departments)\b"
         ],
         "points": 18
     }
 }
 
-OBJECTION_PATTERNS = {
-    "pricing": [
-        r"\b(too expensive|over budget|can't afford|price is high|costly)\b",
-        r"\b(cheaper alternative|lower cost|reduce price)\b"
-    ],
-    "timing": [
-        r"\b(not ready|too soon|need more time|busy right now)\b",
-        r"\b(maybe next quarter|later this year|future consideration)\b"
-    ],
-    "authority": [
-        r"\b(need to ask|check with|get approval|boss decides)\b",
-        r"\b(not my decision|someone else decides|need buy-in)\b"
-    ],
-    "features": [
-        r"\b(missing feature|doesn't have|lacks|not enough)\b",
-        r"\b(competitor has|other solution|different approach)\b"
-    ],
-    "trust": [
-        r"\b(not sure|skeptical|doubt|concerned|worried)\b",
-        r"\b(never heard of|new company|unproven)\b"
-    ]
-}
-
-# 🆕 NEW: MEDPIC Keywords Configuration
-MEDPIC_KEYWORDS = {
-    "metrics": [
-        # Performance indicators, numbers, ROI, growth
-        "revenue", "profit", "roi", "growth", "kpi", "metrics", "performance", "target", 
-        "quota", "numbers", "percentage", "increase", "decrease", "improve", "efficiency",
-        "productivity", "sales figures", "conversion rate", "market share", "cost savings",
-        "time savings", "benchmarks", "analytics", "data", "results", "outcomes"
-    ],
-    "economic_buyer": [
-        # Budget authority, financial decision makers
-        "budget", "approve", "authorized", "decision maker", "ceo", "cfo", "vp", 
-        "director", "manager", "head of", "president", "owner", "founder", "boss",
-        "financial authority", "sign off", "procurement", "purchasing", "finance team",
-        "budget holder", "spending authority", "final decision", "approve purchase"
-    ],
-    "decision_criteria": [
-        # What they evaluate solutions on
-        "requirements", "criteria", "features", "functionality", "must have", "nice to have",
-        "evaluation", "comparison", "specifications", "capabilities", "integration",
-        "security", "scalability", "reliability", "support", "training", "implementation",
-        "user friendly", "ease of use", "compatibility", "performance", "speed"
-    ],
-    "decision_process": [
-        # How they make decisions, timeline, steps
-        "process", "timeline", "steps", "phases", "approval process", "evaluation process",
-        "next steps", "when", "how long", "duration", "schedule", "plan", "roadmap",
-        "committee", "team decision", "consensus", "vote", "review process", "trial",
-        "pilot", "demo", "proof of concept", "implementation plan"
-    ],
-    "identify_pain": [
-        # Problems, challenges, pain points
-        "problem", "challenge", "issue", "pain", "frustration", "difficulty", "struggle",
-        "bottleneck", "inefficiency", "waste", "manual", "time consuming", "error prone",
-        "costly", "expensive", "slow", "complicated", "difficult", "annoying",
-        "broken", "not working", "failing", "limitation", "constraint", "obstacle"
-    ],
-    "champion": [
-        # Internal advocates, supporters
-        "champion", "advocate", "supporter", "internal sponsor", "ally", "recommend",
-        "endorse", "promote", "support", "backing", "help us", "work with us",
-        "collaborate", "partnership", "relationship", "trust", "believe in",
-        "convinced", "sold on", "excited about", "enthusiastic", "positive"
-    ]
+# 🆕 IMPROVED: MEDPIC Detection Patterns
+MEDPIC_PATTERNS = {
+    "metrics": {
+        "question_patterns": [
+            r"\b(what.*metrics|how.*measure|roi|return on investment)\b",
+            r"\b(performance.*indicators|kpi|success.*metrics)\b",
+            r"\b(cost.*savings|revenue.*increase|efficiency.*gains)\b",
+            r"\b(how.*track|measure.*success|quantify.*benefits)\b"
+        ],
+        "answer_patterns": [
+            r"\b(\d+%|\d+ percent|increase.*\d+|decrease.*\d+)\b",
+            r"\b(save.*\$|cost.*\$|revenue.*\$|profit.*\$)\b",
+            r"\b(improved.*by|increased.*by|reduced.*by)\b",
+            r"\b(metrics.*show|data.*indicates|results.*demonstrate)\b"
+        ]
+    },
+    "economic_buyer": {
+        "question_patterns": [
+            r"\b(who.*approves.*budget|who.*makes.*financial|budget.*authority)\b",
+            r"\b(who.*signs.*contract|who.*final.*decision|approval.*process)\b",
+            r"\b(decision.*maker|budget.*holder|financial.*authority)\b"
+        ],
+        "answer_patterns": [
+            r"\b(ceo|cfo|vp|director|manager.*approves)\b",
+            r"\b(I.*approve|I.*decide|my.*budget|my.*authority)\b",
+            r"\b(board.*approves|committee.*decides|team.*approves)\b"
+        ]
+    },
+    "decision_criteria": {
+        "question_patterns": [
+            r"\b(what.*requirements|what.*criteria|what.*features)\b",
+            r"\b(what.*important|what.*priorities|what.*must.*have)\b",
+            r"\b(evaluation.*criteria|selection.*criteria)\b"
+        ],
+        "answer_patterns": [
+            r"\b(need.*to|must.*have|require|important.*that)\b",
+            r"\b(criteria.*include|requirements.*are|priorities.*are)\b",
+            r"\b(security|integration|scalability|performance)\b"
+        ]
+    },
+    "decision_process": {
+        "question_patterns": [
+            r"\b(decision.*process|how.*decide|approval.*process)\b",
+            r"\b(timeline.*decision|when.*decide|steps.*approval)\b",
+            r"\b(who.*involved|process.*looks.*like)\b"
+        ],
+        "answer_patterns": [
+            r"\b(process.*involves|steps.*are|first.*we|then.*we)\b",
+            r"\b(timeline.*is|takes.*weeks|takes.*months)\b",
+            r"\b(committee.*reviews|team.*evaluates|board.*approves)\b"
+        ]
+    },
+    "identify_pain": {
+        "question_patterns": [
+            r"\b(what.*problem|what.*challenge|what.*pain)\b",
+            r"\b(current.*issues|problems.*with|challenges.*face)\b",
+            r"\b(why.*need|what.*driving|pain.*points)\b"
+        ],
+        "answer_patterns": [
+            r"\b(problem.*is|challenge.*is|issue.*with)\b",
+            r"\b(currently.*struggling|difficult.*to|hard.*to)\b",
+            r"\b(pain.*point|bottleneck|inefficient|manual)\b"
+        ]
+    },
+    "champion": {
+        "question_patterns": [
+            r"\b(who.*supports|who.*advocates|internal.*support)\b",
+            r"\b(who.*likes.*this|who.*excited|who.*champion)\b",
+            r"\b(internal.*buy.*in|team.*support)\b"
+        ],
+        "answer_patterns": [
+            r"\b(I.*support|I.*like|I.*excited|I.*champion)\b",
+            r"\b(team.*loves|team.*supports|everyone.*likes)\b",
+            r"\b(strong.*support|full.*buy.*in|enthusiastic)\b"
+        ]
+    }
 }
 
 POSITIVE_WORDS = [
@@ -2244,6 +2459,7 @@ class SentimentAnalyzer:
         self.segment_id_counter = 0
         self.recent_alerts = []
         self.participant_history = {}  # Track participant data over time
+        self.medpic_qna_tracker = {}  # Track Q&A for MEDPIC
         
     def _is_duplicate_alert(self, phrase: str, speaker: str, timestamp: str) -> bool:
         """Check if similar alert was sent in the past 3 minutes"""
@@ -2275,8 +2491,19 @@ class SentimentAnalyzer:
     async def get_transcript_data(self, platform: str, meeting_id: str) -> Transcript:
         """Fetch transcript data from the existing endpoint"""
         try:
+            # Get the API key from environment variables
+            api_key = os.getenv("VEXA_API_KEY")
+            if not api_key:
+                logger.error("VEXA_API_KEY environment variable not set.")
+                raise HTTPException(status_code=500, detail="API key is not configured on the server.")
+
+            headers = {
+                "X-API-Key": 'cJ9iqEY7H1VXrprR2y3N5P9nY9c0lDvzbqBFJRfr'  # <-- Add the authentication header
+            }
             async with httpx.AsyncClient() as client:
-                response = await client.get(f"{BASE_URL}/vexa/transcripts/{platform}/{meeting_id}")
+                response = await client.get(f"https://sales-assistant-service-822359826336.asia-south1.run.app/vexa/transcripts/{platform}/{meeting_id}",
+                headers=headers)
+
                 if response.status_code == 200:
                     data = response.json()
                     
@@ -2369,7 +2596,7 @@ class SentimentAnalyzer:
         return sorted(unique_alerts, key=lambda x: x.timestamp, reverse=True)
 
     def analyze_buying_signals(self, segments: List[TranscriptSegment]) -> Dict[str, Any]:
-        """Analyze transcript for buying signals"""
+        """🔧 FIXED: Analyze transcript for buying signals"""
         signals = []
         signals_by_type = defaultdict(int)
         total_score = 0
@@ -2388,7 +2615,9 @@ class SentimentAnalyzer:
                         confidence = 0.8  # Base confidence
                         
                         # Increase confidence if multiple buying signals in same segment
-                        if len(list(re.finditer(r'\b(pricing|timeline|next steps|implement|start)\b', text))) > 1:
+                        buying_signal_words = ['pricing', 'timeline', 'next steps', 'implement', 'start', 'cost', 'when', 'how much']
+                        matching_words = sum(1 for word in buying_signal_words if word in text)
+                        if matching_words > 1:
                             confidence = min(0.95, confidence + 0.1)
                         
                         signal = BuyingSignal(
@@ -2486,12 +2715,13 @@ class SentimentAnalyzer:
                     if re.search(pattern, text, re.IGNORECASE):
                         buying_signals += 1
             
-            # Check for concerns/objections
-            for objection_type, patterns in OBJECTION_PATTERNS.items():
-                for pattern in patterns:
-                    matches = re.findall(pattern, text, re.IGNORECASE)
-                    for match in matches:
-                        concerns.append(match)
+            # Check for concerns/objections (using negative triggers)
+            for severity, patterns in CRITICAL_TRIGGERS.items():
+                if "negative" in severity:
+                    for pattern in patterns:
+                        matches = re.findall(pattern, text, re.IGNORECASE)
+                        for match in matches:
+                            concerns.append(match)
             
             # Simple sentiment scoring
             positive_words = sum(1 for word in POSITIVE_WORDS if word in text)
@@ -2717,78 +2947,86 @@ class SentimentAnalyzer:
         # Sort by speaking percentage (highest first)
         return sorted(engagement_scores, key=lambda x: x.speaking_percentage, reverse=True)
 
-    # 🆕 NEW: MEDPIC Progress Analysis
-    def analyze_medpic_progress(self, segments: List[TranscriptSegment]) -> MedpicProgress:
-        """Analyze MEDPIC coverage progress in the meeting"""
-        if not segments:
-            return MedpicProgress(
-                metrics=0.0,
-                economic_buyer=0.0,
-                decision_criteria=0.0,
-                decision_process=0.0,
-                identify_pain=0.0,
-                champion=0.0
-            )
+    def _detect_medpic_qna(self, segments: List[TranscriptSegment], category: str) -> Optional[MedpicQnA]:
+        """🆕 NEW: Detect proper Q&A for MEDPIC categories"""
+        patterns = MEDPIC_PATTERNS.get(category, {})
+        question_patterns = patterns.get("question_patterns", [])
+        answer_patterns = patterns.get("answer_patterns", [])
         
-        # Count mentions of each MEDPIC category
-        medpic_mentions = defaultdict(int)
-        total_medpic_mentions = 0
-        
-        for segment in segments:
-            # Skip AI bot messages
+        # Look for question-answer pairs
+        for i, segment in enumerate(segments):
             if segment.speaker and 'spiked' in segment.speaker.lower():
                 continue
                 
             text = segment.text.lower()
             
-            # Count mentions for each MEDPIC category
-            for category, keywords in MEDPIC_KEYWORDS.items():
-                for keyword in keywords:
-                    if keyword in text:
-                        medpic_mentions[category] += text.count(keyword)
-                        total_medpic_mentions += text.count(keyword)
+            # Check if this segment contains a question
+            question_found = False
+            for q_pattern in question_patterns:
+                if re.search(q_pattern, text, re.IGNORECASE):
+                    question_found = True
+                    break
+            
+            if question_found:
+                # Look for an answer in the next few segments
+                for j in range(i + 1, min(i + 5, len(segments))):  # Check next 4 segments
+                    answer_segment = segments[j]
+                    if answer_segment.speaker and 'spiked' in answer_segment.speaker.lower():
+                        continue
+                    
+                    # Skip if same speaker (continuing question)
+                    if answer_segment.speaker == segment.speaker:
+                        continue
+                    
+                    answer_text = answer_segment.text.lower()
+                    
+                    # Check if this contains an answer
+                    for a_pattern in answer_patterns:
+                        if re.search(a_pattern, answer_text, re.IGNORECASE):
+                            # Found a proper Q&A pair!
+                            return MedpicQnA(
+                                question=segment.text[:200] + "..." if len(segment.text) > 200 else segment.text,
+                                answer=answer_segment.text[:200] + "..." if len(answer_segment.text) > 200 else answer_segment.text,
+                                timestamp=segment.absolute_start_time,
+                                speakers=[segment.speaker or "Unknown", answer_segment.speaker or "Unknown"]
+                            )
         
-        # Calculate progress percentages using the formula:
-        # category_percentage = (mentions_of_category / total_medpic_mentions) * 100
-        # Then normalize to 0-100% based on relative coverage
-        
-        if total_medpic_mentions == 0:
-            # No MEDPIC topics discussed yet - all red (0%)
+        return None
+
+    # 🆕 MODIFIED: MEDPIC Progress Analysis
+    def analyze_medpic_progress(self, segments: List[TranscriptSegment]) -> MedpicProgress:
+        """🔧 FIXED: Analyze MEDPIC coverage based on proper Q&A pairs"""
+        if not segments:
             return MedpicProgress(
-                metrics=0.0,
-                economic_buyer=0.0,
-                decision_criteria=0.0,
-                decision_process=0.0,
-                identify_pain=0.0,
-                champion=0.0
+                metrics=False,
+                economic_buyer=False,
+                decision_criteria=False,
+                decision_process=False,
+                identify_pain=False,
+                champion=False
             )
         
-        # Calculate raw percentages
-        raw_percentages = {}
-        for category in MEDPIC_KEYWORDS.keys():
-            if total_medpic_mentions > 0:
-                raw_percentages[category] = (medpic_mentions[category] / total_medpic_mentions) * 100
-            else:
-                raw_percentages[category] = 0.0
+        # Detect Q&A for each MEDPIC category
+        medpic_data = {}
         
-        # Normalize to 0-100% scale (if any category is mentioned, it gets at least some progress)
-        # We'll use a logarithmic scale to show progress more meaningfully
-        normalized_percentages = {}
-        for category, raw_pct in raw_percentages.items():
-            if raw_pct == 0:
-                normalized_percentages[category] = 0.0
-            else:
-                # Convert to a more meaningful scale where having mentions = some progress
-                # Minimum 10% if mentioned, scaling up to 100% based on relative frequency
-                normalized_percentages[category] = min(100.0, max(10.0, raw_pct * 5))
+        for category in ["metrics", "economic_buyer", "decision_criteria", "decision_process", "identify_pain", "champion"]:
+            qna = self._detect_medpic_qna(segments, category)
+            medpic_data[category] = qna is not None
+            medpic_data[f"{category}_qna"] = qna
         
         return MedpicProgress(
-            metrics=round(normalized_percentages.get('metrics', 0.0), 1),
-            economic_buyer=round(normalized_percentages.get('economic_buyer', 0.0), 1),
-            decision_criteria=round(normalized_percentages.get('decision_criteria', 0.0), 1),
-            decision_process=round(normalized_percentages.get('decision_process', 0.0), 1),
-            identify_pain=round(normalized_percentages.get('identify_pain', 0.0), 1),
-            champion=round(normalized_percentages.get('champion', 0.0), 1)
+            metrics=medpic_data["metrics"],
+            economic_buyer=medpic_data["economic_buyer"],
+            decision_criteria=medpic_data["decision_criteria"],
+            decision_process=medpic_data["decision_process"],
+            identify_pain=medpic_data["identify_pain"],
+            champion=medpic_data["champion"],
+            metrics_qna=medpic_data["metrics_qna"],
+            economic_buyer_qna=medpic_data["economic_buyer_qna"],
+            decision_criteria_qna=medpic_data["decision_criteria_qna"],
+            decision_process_qna=medpic_data["decision_process_qna"],
+            identify_pain_qna=medpic_data["identify_pain_qna"],
+            champion_qna=medpic_data["champion_qna"]
         )
 
 
@@ -2807,7 +3045,7 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
     - Participant status cards with individual sentiment
     - Overall conversation health score
     - Engagement scores showing % speaking time per participant
-    - MEDPIC progress tracking with progress bars
+    - MEDPIC progress tracking with Q&A pairs
     """
     try:
         # Get transcript data
@@ -2825,8 +3063,8 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
                 ),
                 engagement_scores=[],
                 medpic_progress=MedpicProgress(
-                    metrics=0.0, economic_buyer=0.0, decision_criteria=0.0,
-                    decision_process=0.0, identify_pain=0.0, champion=0.0
+                    metrics=False, economic_buyer=False, decision_criteria=False,
+                    decision_process=False, identify_pain=False, champion=False
                 ),
                 last_updated=datetime.now().isoformat()
             )
@@ -2836,8 +3074,8 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
         
         critical_alerts = analyzer.analyze_critical_alerts(transcript_data.segments)
         buying_signals = analyzer.analyze_buying_signals(transcript_data.segments)
-        participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)  # 🆕 NEW
-        conversation_health = analyzer.analyze_conversation_health(transcript_data.segments, participant_cards)  # 🆕 NEW
+        participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
+        conversation_health = analyzer.analyze_conversation_health(transcript_data.segments, participant_cards)
         engagement_scores = analyzer.analyze_engagement_scores(transcript_data.segments)
         medpic_progress = analyzer.analyze_medpic_progress(transcript_data.segments)
         
@@ -2846,8 +3084,8 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
         return SentimentAnalysisResponse(
             critical_alerts=critical_alerts,
             buying_signals=buying_signals,
-            participant_cards=participant_cards,      # 🆕 NEW
-            conversation_health=conversation_health,  # 🆕 NEW
+            participant_cards=participant_cards,
+            conversation_health=conversation_health,
             engagement_scores=engagement_scores,
             medpic_progress=medpic_progress,
             last_updated=datetime.now().isoformat()
@@ -2899,11 +3137,8 @@ async def get_medpic_progress_only(platform: str, meeting_id: str):
 
 @app.post("/sentiment/alerts/{alert_id}/acknowledge", tags=["Sentiment Analysis"])
 async def acknowledge_alert(alert_id: str):
-    """Marks a critical alert as acknowledged by a user."""
-    if not isinstance(alert_id, str) or not alert_id:
-        raise HTTPException(status_code=400, detail="A valid alert_id string is required.")
+    """Acknowledge a critical alert"""
     acknowledged_alerts.add(alert_id)
-    logger.info(f"Alert '{alert_id}' has been acknowledged.")
     return {"status": "acknowledged", "alert_id": alert_id}
 
 @app.get("/sentiment/alerts/{alert_id}/suggestion", tags=["Sentiment Analysis"])
@@ -2916,6 +3151,13 @@ async def get_alert_suggestion(alert_id: str):
             "This endpoint is deprecated - suggestions are now in the alert.suggestion field"
         ]
     }
+
+@app.get("/sentiment/buying-signals/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+async def get_buying_signals_only(platform: str, meeting_id: str):
+    """Get only buying signals"""
+    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    buying_signals = analyzer.analyze_buying_signals(transcript_data.segments)
+    return {"buying_signals": buying_signals}
 
 # --- Graph RAG --- #
 
@@ -3048,7 +3290,7 @@ def get_openai_client() -> openai.OpenAI:
     return openai_client
 
 @app.post("/askBeyond", response_model=AskBeyondResponse, summary="Ask a question with web search capabilities", tags=["External AI"])
-async def ask_beyond(request: AskRequest):
+async def ask_beyond(request: AskRequestTrain):
     """Answers a question using a powerful external AI model with web search."""
     question = request.question.strip()
     if not question:
