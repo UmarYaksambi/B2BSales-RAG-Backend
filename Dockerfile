@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils \
     libgl1-mesa-glx \
     libgomp1 \
+    ffmpeg \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Add the system binary path to ensure installed tools are in PATH

@@ -29,3 +29,4 @@ neo4j
 cohere
 aiofiles
 PyPDF2
+pydub

@@ -45,6 +45,8 @@ import PyPDF2
 from datetime import datetime, timezone
 from collections import defaultdict, Counter
 import openai
+import base64
+from pydub import AudioSegment
 
 # --- Logging Setup ---
 # Configure logging to be more verbose, especially for startup.
@@ -3317,3 +3319,132 @@ async def ask_beyond(request: AskRequestTrain):
         logger.error(f"An unexpected error occurred in ask_beyond: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
+# --- Hot Mic Endpoints --- #
+
+@app.post("/hotmic/transcribe", summary="Transcribe audio chunk using Whisper", tags=["Hot Mic"])
+async def transcribe_audio_chunk(
+    audio_data: str = Body(...),
+    meeting_url: str = Body(...)
+):
+    """
+    Transcribe audio chunk using OpenAI Whisper API and store as transcript segments
+    """
+    try:
+        logger.info(f"Received transcription request for meeting: {meeting_url}")
+        
+        # Decode base64 audio data
+        try:
+            audio_bytes = base64.b64decode(audio_data)
+            logger.info(f"Decoded audio data: {len(audio_bytes)} bytes")
+        except Exception as e:
+            logger.error(f"Failed to decode base64 audio data: {e}")
+            raise HTTPException(status_code=400, detail=f"Invalid base64 audio data: {str(e)}")
+        
+        # Create a temporary file for Whisper API
+        with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as temp_audio:
+            temp_audio.write(audio_bytes)
+            temp_audio_path = temp_audio.name
+        
+        wav_path = None
+        try:
+            # Convert to format Whisper likes (if needed)
+            logger.info("Converting audio to WAV format...")
+            audio = AudioSegment.from_file(temp_audio_path)
+            wav_path = temp_audio_path.replace(".webm", ".wav")
+            audio.export(wav_path, format="wav")
+            logger.info(f"Audio converted successfully: {wav_path}")
+            
+            # Call Whisper API
+            logger.info("Calling Whisper API...")
+            client = get_openai_client()
+            with open(wav_path, "rb") as audio_file:
+                transcript_response = await asyncio.to_thread(
+                    client.audio.transcriptions.create,
+                    model="whisper-1",
+                    file=audio_file,
+                    language="en",
+                    response_format="verbose_json",
+                    timestamp_granularities=["word"]
+                )
+            
+            logger.info(f"Whisper API response: {transcript_response.text}")
+            
+            # Create transcript segment in the same format as Vexa
+            timestamp = datetime.now().isoformat()
+            segment = {
+                "id": int(datetime.now().timestamp() * 1000),
+                "start": 0,
+                "end": len(audio_bytes) / 16000,  # Approximate duration
+                "text": transcript_response.text,
+                "language": "en",
+                "created_at": timestamp,
+                "speaker": "User",  # Default speaker
+                "absolute_start_time": timestamp,
+                "absolute_end_time": timestamp
+            }
+            
+            # Store in a simple in-memory cache for this meeting
+            meeting_id = meeting_url.split('/')[-1] if meeting_url else "default"
+            if not hasattr(app.state, 'hotmic_transcripts'):
+                app.state.hotmic_transcripts = {}
+            
+            if meeting_id not in app.state.hotmic_transcripts:
+                app.state.hotmic_transcripts[meeting_id] = []
+            
+            app.state.hotmic_transcripts[meeting_id].append(segment)
+            logger.info(f"Stored transcript for meeting {meeting_id}: {transcript_response.text}")
+            
+            return {
+                "success": True,
+                "transcript": transcript_response.text,
+                "segment": segment
+            }
+            
+        finally:
+            if os.path.exists(temp_audio_path):
+                os.remove(temp_audio_path)
+                logger.info(f"Cleaned up temp file: {temp_audio_path}")
+            if wav_path and os.path.exists(wav_path):
+                os.remove(wav_path)
+                logger.info(f"Cleaned up WAV file: {wav_path}")
+                
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error transcribing audio: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
+
+@app.get("/hotmic/transcript/{meeting_id}", summary="Get Hot Mic transcript", tags=["Hot Mic"])
+async def get_hotmic_transcript(meeting_id: str):
+    """
+    Get accumulated Hot Mic transcript in the same format as Vexa transcripts
+    """
+    logger.info(f"Getting transcript for meeting: {meeting_id}")
+    
+    if not hasattr(app.state, 'hotmic_transcripts'):
+        app.state.hotmic_transcripts = {}
+    
+    segments = app.state.hotmic_transcripts.get(meeting_id, [])
+    logger.info(f"Found {len(segments)} segments for meeting {meeting_id}")
+    
+    return {
+        "id": 1,
+        "platform": "hotmic",
+        "native_meeting_id": meeting_id,
+        "constructed_meeting_url": f"hotmic://{meeting_id}",
+        "status": "recording" if segments else "idle",
+        "start_time": segments[0]["absolute_start_time"] if segments else None,
+        "end_time": None,
+        "segments": segments
+    }
+
+@app.delete("/hotmic/transcript/{meeting_id}", summary="Clear Hot Mic transcript", tags=["Hot Mic"])
+async def clear_hotmic_transcript(meeting_id: str):
+    """Clear Hot Mic transcript for a meeting"""
+    logger.info(f"Clearing transcript for meeting: {meeting_id}")
+    
+    if hasattr(app.state, 'hotmic_transcripts'):
+        removed_segments = app.state.hotmic_transcripts.pop(meeting_id, [])
+        logger.info(f"Cleared {len(removed_segments)} segments for meeting {meeting_id}")
+    
+    return {"message": f"Hot Mic transcript cleared for meeting {meeting_id}"}
