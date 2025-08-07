@@ -64,3 +64,9 @@ openai-key.txt
 testing/
 AddWhileTesting.txt
 vector_store/
+
+# Credentials and secrets
+application_default_credentials.json
+*_credentials.json
+*.pem
+*.key

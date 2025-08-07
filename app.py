@@ -1,3 +1,5 @@
+
+
 import os
 import sys
 import asyncio
@@ -19,12 +21,10 @@ import pytesseract
 import docx
 import openpyxl
 from pptx import Presentation
-import faiss
+from pinecone import Pinecone
 import numpy as np
 import tiktoken
 import fitz  # PyMuPDF
-import torch
-from transformers import AutoTokenizer, AutoModel
 from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Body, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -57,24 +57,22 @@ logger = logging.getLogger(__name__)
 
 # --- Configuration ---
 GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "spikedai-bucket-one")
-VECTOR_DB_DIR = Path("./vector_store")
-
-# Ensure necessary local cache directory exists at startup
-VECTOR_DB_DIR.mkdir(exist_ok=True)
-
-# Define local and GCS paths for the vector store
-FAISS_INDEX_PATH = VECTOR_DB_DIR / "faiss_index.bin"
-METADATA_PATH = VECTOR_DB_DIR / "metadata.jsonl"
-GCS_INDEX_BLOB_NAME = "vector_store/faiss_index.bin"
-GCS_METADATA_BLOB_NAME = "vector_store/metadata.jsonl"
 GCS_SETTINGS_BLOB_NAME = "config/settings.json"
 GCS_DOCS_PREFIX = "documents/"
 BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
 
+# Pinecone Configuration
+PINECONE_INDEX_NAME = "exp1"
+PINECONE_ENVIRONMENT = "us-east-1"
+
+# Chunking and Retrieval Configuration  
 CHUNK_SIZE = 300
 OVERLAP_SIZE = 50
 TOP_K = 6
-EMBEDDING_MODEL = "intfloat/e5-large-v2"
+
+# Model Configuration
+OPENAI_EMBEDDING_MODEL = "text-embedding-3-large"
+OPENAI_EMBEDDING_DIMENSIONS = 1024
 GROQ_MODEL = "llama-3.3-70b-versatile"
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"}
@@ -84,18 +82,22 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 VEXA_API_BASE_URL = "https://gateway.dev.vexa.ai"
 VEXA_API_KEY = os.getenv("VEXA_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+PINECONE_API_KEY = os.getenv("PINECONE_API_KEY", "").strip()
 
 if not GROQ_API_KEY:
     logger.warning("GROQ_API_KEY environment variable not set. Chat completions will fail.")
+if not PINECONE_API_KEY:
+    logger.warning("PINECONE_API_KEY environment variable not set. Vector operations will fail.")
+if not OPENAI_API_KEY:
+    logger.warning("OPENAI_API_KEY environment variable not set. Embeddings will fail.")
+
 logger.info(f"GROQ_API_KEY starts with: {GROQ_API_KEY[:6] if GROQ_API_KEY else 'NOT SET'}")
+logger.info(f"PINECONE_API_KEY starts with: {PINECONE_API_KEY[:6] if PINECONE_API_KEY else 'NOT SET'}")
+logger.info(f"OPENAI_API_KEY starts with: {OPENAI_API_KEY[:6] if OPENAI_API_KEY else 'NOT SET'}")
 
 tokenizer = tiktoken.get_encoding("cl100k_base")
-faiss_index: Optional[faiss.Index] = None
-chunks: List[str] = []
-metadata: List[dict] = []
-embedding_tokenizer = None
-embedding_model = None
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+pc_client: Optional[Pinecone] = None
+pc_index = None
 gcs_client = None
 openai_client = None
 app_settings: Dict[str, Any] = {
@@ -120,134 +122,69 @@ def get_gcs_client() -> storage.Client:
 
 # --- Core Application Logic ---
 
-def initialize_embedding_model():
-    """Loads the sentence-transformer model into memory."""
-    global embedding_tokenizer, embedding_model
-    try:
-        logger.info(f"Loading embedding model '{EMBEDDING_MODEL}' onto device '{device}'")
-        embedding_tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL)
-        embedding_model = AutoModel.from_pretrained(EMBEDDING_MODEL).to(device).eval()
-        logger.info("Embedding model loaded successfully.")
-    except Exception as e:
-        logger.error(f"Failed to load embedding model: {e}", exc_info=True)
-        raise RuntimeError(f"Could not initialize embedding model: {e}")
+def get_openai_client():
+    """Initializes and returns OpenAI client."""
+    global openai_client
+    if openai_client is None:
+        if not OPENAI_API_KEY:
+            raise RuntimeError("OPENAI_API_KEY is not configured.")
+        import openai
+        openai_client = openai.OpenAI(api_key=OPENAI_API_KEY)
+        logger.info("OpenAI client initialized successfully.")
+    return openai_client
 
-def average_pool(last_hidden_states, attention_mask):
-    """Pools the output of the transformer model to get a single sentence embedding."""
-    last_hidden = last_hidden_states.masked_fill(~attention_mask[..., None].bool(), 0.0)
-    return last_hidden.sum(dim=1) / attention_mask.sum(dim=1)[..., None]
-
-async def get_embeddings(texts: List[str]) -> np.ndarray:
-    """Generates embeddings for a list of texts without blocking the server."""
-    if embedding_model is None or embedding_tokenizer is None:
-        raise HTTPException(status_code=500, detail="Embedding model not initialized.")
+async def get_embeddings(texts: List[str]) -> List[List[float]]:
+    """Generates embeddings using OpenAI's text-embedding-3-large model."""
     if not texts:
-        return np.array([])
-
-    prefixed_texts = [f"passage: {text.strip()}" for text in texts if text and text.strip()]
-    if not prefixed_texts:
-        return np.array([])
-
-    batch_dict = embedding_tokenizer(prefixed_texts, max_length=512, padding=True, truncation=True, return_tensors='pt').to(device)
-
-    # This helper function contains the synchronous, blocking code.
-    def compute_embeddings_sync(model, batch):
-        with torch.no_grad():
-            return model(**batch)
-
-    # We run the blocking function in a separate thread, freeing the main loop.
-    outputs = await asyncio.to_thread(compute_embeddings_sync, embedding_model, batch_dict)
-
-    # The rest of the function is fast and can run in the main thread
-    embeddings = average_pool(outputs.last_hidden_state, batch_dict['attention_mask'])
-    embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
+        return []
     
-    return embeddings.cpu().numpy().astype(np.float32)
-
-def initialize_index():
-    """Creates a new, empty FAISS index."""
-    global faiss_index, chunks, metadata
-    logger.info("Initializing new, empty FAISS index.")
-    faiss_index = faiss.IndexFlatIP(1024)
-    faiss_index = faiss.IndexIDMap(faiss_index)
-    chunks = []
-    metadata = []
-
-def save_vector_db_to_gcs():
-    """Saves the current index and metadata to local files, then uploads to GCS."""
-    logger.info("Attempting to save vector database to GCS...")
-
-    if faiss_index is None or faiss_index.ntotal == 0:
-        logger.warning("Skipping save to GCS because index is empty.")
-        return
-
+    # Clean and filter texts
+    clean_texts = [text.strip() for text in texts if text and text.strip()]
+    if not clean_texts:
+        return []
+    
     try:
-        logger.info(f"Saving FAISS index with {faiss_index.ntotal} vectors locally.")
-        faiss.write_index(faiss_index, str(FAISS_INDEX_PATH))
-
-        logger.info(f"Saving metadata for {len(metadata)} chunks locally as JSONL.")
-        with jsonlines.open(METADATA_PATH, mode='w') as writer:
-            for i, meta_item in enumerate(metadata):
-                # Ensure the 'chunk' key is present in the metadata for persistence
-                # and then retrieve it back when loading.
-                meta_to_write = meta_item.copy()
-                meta_to_write["chunk"] = chunks[i]
-                writer.write(meta_to_write)
-
-        client = get_gcs_client()
-        bucket = client.bucket(GCS_BUCKET_NAME)
-
-        index_blob = bucket.blob(GCS_INDEX_BLOB_NAME)
-        index_blob.upload_from_filename(str(FAISS_INDEX_PATH))
-        logger.info(f"Uploaded index to gs://{GCS_BUCKET_NAME}/{GCS_INDEX_BLOB_NAME}")
-
-        metadata_blob = bucket.blob(GCS_METADATA_BLOB_NAME)
-        metadata_blob.upload_from_filename(str(METADATA_PATH))
-        logger.info(f"Uploaded metadata to gs://{GCS_BUCKET_NAME}/{GCS_METADATA_BLOB_NAME}")
+        client = get_openai_client()
+        
+        # Call OpenAI embeddings API
+        response = await asyncio.to_thread(
+            client.embeddings.create,
+            input=clean_texts,
+            model=OPENAI_EMBEDDING_MODEL,
+            dimensions=OPENAI_EMBEDDING_DIMENSIONS
+        )
+        
+        # Extract embeddings from response
+        embeddings = [data.embedding for data in response.data]
+        logger.info(f"Generated {len(embeddings)} embeddings using {OPENAI_EMBEDDING_MODEL}")
+        return embeddings
+        
     except Exception as e:
-        logger.error(f"Failed to save vector DB to GCS: {e}", exc_info=True)
+        logger.error(f"Failed to generate embeddings: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Embedding generation failed: {str(e)}")
 
-def load_vector_db_from_gcs():
-    """Downloads index/metadata from GCS and loads them into memory."""
-    global faiss_index, chunks, metadata
-    logger.info("Attempting to load vector database from GCS...")
-
+def initialize_pinecone():
+    """Initialize Pinecone client and connect to the index."""
+    global pc_client, pc_index
     try:
-        client = get_gcs_client()
-        bucket = client.bucket(GCS_BUCKET_NAME)
-
-        index_blob = bucket.blob(GCS_INDEX_BLOB_NAME)
-        metadata_blob = bucket.blob(GCS_METADATA_BLOB_NAME)
-
-        if not index_blob.exists() or not metadata_blob.exists():
-            logger.warning("Vector DB not found in GCS. A new one will be created on first upload.")
-            return False
-
-        logger.info(f"Downloading index from gs://{GCS_BUCKET_NAME}/{GCS_INDEX_BLOB_NAME}")
-        index_blob.download_to_filename(str(FAISS_INDEX_PATH))
-
-        logger.info(f"Downloading metadata from gs://{GCS_BUCKET_NAME}/{GCS_METADATA_BLOB_NAME}")
-        metadata_blob.download_to_filename(str(METADATA_PATH))
-
-        faiss_index = faiss.read_index(str(FAISS_INDEX_PATH))
-        chunks = []
-        metadata = []
-        with jsonlines.open(METADATA_PATH, mode='r') as reader:
-            for meta_item in reader:
-                chunk = meta_item.pop("chunk", "")
-                chunks.append(chunk)
-                metadata.append(meta_item)
-
-        if faiss_index is not None and faiss_index.ntotal == len(chunks) and len(chunks) == len(metadata):
-            logger.info(f"Successfully loaded FAISS index with {faiss_index.ntotal} vectors from GCS.")
-            return True
-        else:
-            logger.error("GCS vector DB is inconsistent. Index and metadata do not match. Starting fresh.")
-            return False
-
+        if not PINECONE_API_KEY:
+            raise RuntimeError("PINECONE_API_KEY is not configured.")
+            
+        logger.info("Initializing Pinecone client...")
+        pc_client = Pinecone(api_key=PINECONE_API_KEY)
+        
+        logger.info(f"Connecting to Pinecone index: {PINECONE_INDEX_NAME}")
+        pc_index = pc_client.Index(PINECONE_INDEX_NAME)
+        
+        # Test the connection by getting index stats
+        stats = pc_index.describe_index_stats()
+        logger.info(f"Successfully connected to Pinecone. Index stats: {stats}")
+        
     except Exception as e:
-        logger.error(f"Failed to load vector DB from GCS: {e}", exc_info=True)
-        return False
+        logger.error(f"Failed to initialize Pinecone: {e}", exc_info=True)
+        raise RuntimeError(f"Could not initialize Pinecone: {e}")
+
+# Pinecone handles persistence automatically, no need for manual save/load functions
 
 def save_settings_to_gcs():
     """Saves the current app_settings dictionary to a JSON file in GCS."""
@@ -297,9 +234,7 @@ async def lifespan(app: FastAPI):
     logger.info("API Lifespan: Startup sequence initiated.")
     try:
         load_settings_from_gcs()
-        initialize_embedding_model()
-        if not load_vector_db_from_gcs():
-            initialize_index()
+        initialize_pinecone()
         logger.info("API Lifespan: Startup complete. Ready to serve requests.")
         yield
     except Exception as e:
@@ -307,7 +242,7 @@ async def lifespan(app: FastAPI):
         raise
     finally:
         logger.info("API Lifespan: Shutdown sequence initiated.")
-        save_vector_db_to_gcs()
+        # Pinecone handles persistence automatically, no manual save needed
         logger.info("API Lifespan: Shutdown complete.")
 
 app = FastAPI(
@@ -427,7 +362,7 @@ def extract_text_from_file(file_path: Path) -> str:
                 if page_text and page_text.strip():
                     text += f"\n--- Page {page_num + 1} ---\n{page_text}"
                 else: # Fallback to OCR for image-based pages
-                    images = convert_from_path(str(file_path), first_page=page_num + 1, last_page=page_num + 1)
+                    images = convert_from_path(str(file_path), first_page=page_num + 1, last_page=page_num + 1, )
                     if images:
                         ocr_text = pytesseract.image_to_string(images[0])
                         if ocr_text and ocr_text.strip():
@@ -472,130 +407,7 @@ def extract_text_from_file(file_path: Path) -> str:
         if isinstance(e, HTTPException): raise
         raise HTTPException(status_code=500, detail=f"Error processing file {file_path.name}")
 
-async def rebuild_index_and_cleanup_task(sanitized_filename: str):
-    """
-    This function runs in the background. It contains the slow logic to rebuild
-    the FAISS index and clean up cloud storage after a document is deleted.
-    """
-    # This line is the critical fix
-    global faiss_index, chunks, metadata
-    
-    logger.info(f"Background task started: Deleting '{sanitized_filename}' and rebuilding index.")
-
-    # ... (rest of the function is identical to the one I sent before)
-    ids_to_remove = {meta['id'] for meta in metadata if meta.get('filename') == sanitized_filename}
-    if not ids_to_remove:
-        logger.warning(f"Background task for '{sanitized_filename}' found no metadata to delete. Aborting.")
-        return
-
-    remaining_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i]['id'] not in ids_to_remove]
-    remaining_metadata = [meta for meta in metadata if meta['id'] not in ids_to_remove]
-
-    if not remaining_chunks:
-        logger.info(f"No chunks remaining after deleting '{sanitized_filename}'. Resetting index.")
-        initialize_index()
-    else:
-        logger.info(f"Re-embedding {len(remaining_chunks)} chunks and rebuilding FAISS index.")
-        remaining_embeddings = await get_embeddings(remaining_chunks)
-        if remaining_embeddings.size == 0:
-            logger.error(f"Failed to generate embeddings for remaining chunks. Aborting background delete for {sanitized_filename}.")
-            return
-
-        new_faiss_index = faiss.IndexFlatIP(1024)
-        new_faiss_index = faiss.IndexIDMap(new_faiss_index)
-        new_ids = np.arange(len(remaining_chunks)).astype('int64')
-        new_faiss_index.add_with_ids(remaining_embeddings, new_ids)
-
-        for i, meta_item in enumerate(remaining_metadata):
-            meta_item['id'] = i
-            
-        # Now this assignment correctly modifies the global variables
-        faiss_index = new_faiss_index
-        chunks.clear()
-        chunks.extend(remaining_chunks)
-        metadata.clear()
-        metadata.extend(remaining_metadata)
-
-    save_vector_db_to_gcs()
-
-    try:
-        client = get_gcs_client()
-        bucket = client.bucket(GCS_BUCKET_NAME)
-        blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
-        blob = bucket.blob(blob_path)
-        if blob.exists():
-            blob.delete()
-    except Exception as e:
-        logger.error(f"Background task failed to delete document from GCS: {e}")
-
-    logger.info(f"Background task finished for '{sanitized_filename}'.")
-
-async def rebuild_after_website_delete_task(website_identifier: str):
-    """
-    This background task finds all data related to a website, removes it,
-    and then safely rebuilds the entire index.
-    """
-    global faiss_index, chunks, metadata
-    logger.info(f"Background task started: Deleting data for '{website_identifier}' and rebuilding index.")
-
-    # 1. Find all metadata and filenames related to the website identifier
-    website_metadata_entries = [
-        meta for meta in metadata
-        if meta.get('source_url') == website_identifier or meta.get('filename') == website_identifier
-    ]
-    if not website_metadata_entries:
-        logger.warning(f"Background task for '{website_identifier}' found no data to delete. Aborting.")
-        return
-
-    ids_to_remove = {meta['id'] for meta in website_metadata_entries}
-    filenames_to_delete_from_gcs = {meta['filename'] for meta in website_metadata_entries if 'filename' in meta}
-
-    # 2. Create new lists containing only the data we want to KEEP
-    remaining_chunks = [chunk for i, chunk in enumerate(chunks) if metadata[i]['id'] not in ids_to_remove]
-    remaining_metadata = [meta for meta in metadata if meta['id'] not in ids_to_remove]
-
-    # 3. Perform a full re-index with the remaining data
-    if not remaining_chunks:
-        logger.info(f"No chunks remaining after deleting '{website_identifier}'. Resetting index.")
-        initialize_index()
-    else:
-        logger.info(f"Re-embedding {len(remaining_chunks)} chunks and rebuilding FAISS index.")
-        remaining_embeddings = await get_embeddings(remaining_chunks)
-        if remaining_embeddings.size == 0:
-            logger.error(f"Failed to generate embeddings for remaining chunks. Aborting background delete for {website_identifier}.")
-            return
-
-        new_faiss_index = faiss.IndexFlatIP(1024)
-        new_faiss_index = faiss.IndexIDMap(new_faiss_index)
-        new_ids = np.arange(len(remaining_chunks)).astype('int64')
-        new_faiss_index.add_with_ids(remaining_embeddings, new_ids)
-
-        for i, meta_item in enumerate(remaining_metadata):
-            meta_item['id'] = i
-
-        faiss_index = new_faiss_index
-        chunks.clear()
-        chunks.extend(remaining_chunks)
-        metadata.clear()
-        metadata.extend(remaining_metadata)
-
-    # 4. Save the new, correct state to GCS
-    save_vector_db_to_gcs()
-
-    # 5. Delete the original source files from GCS
-    try:
-        client = get_gcs_client()
-        bucket = client.bucket(GCS_BUCKET_NAME)
-        for fname in filenames_to_delete_from_gcs:
-            blob_path = f"{GCS_DOCS_PREFIX}{fname}"
-            blob = bucket.blob(blob_path)
-            if blob.exists():
-                blob.delete()
-                logger.info(f"Deleted original crawled document from GCS: {blob_path}")
-    except Exception as e:
-        logger.error(f"Background task failed to delete one or more source documents from GCS: {e}")
-
-    logger.info(f"Background task for '{website_identifier}' finished.")
+# Background task functions removed - Pinecone handles vector operations directly
 
 async def query_groq(messages: List[dict]) -> str:
     try:
@@ -725,113 +537,128 @@ def read_root():
     """A simple endpoint to confirm the API is running."""
     return {"status": "Sales Assistant API is online and running."}
 
-@app.post("/refresh", summary="Synchronize the index with GCS documents", tags=["Document Management"])
+@app.post("/refresh", summary="Synchronize Pinecone index with GCS documents", tags=["Document Management"])
 async def refresh_index():
     """
-    Checks for inconsistencies and performs a full re-index if needed.
+    Synchronizes Pinecone with GCS documents by:
+    1. Adding new documents from GCS that aren't in Pinecone
+    2. Removing vectors from Pinecone for documents no longer in GCS
     """
-    global faiss_index, chunks, metadata
-    logger.info("Starting a comprehensive refresh of the search index.")
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
+    
+    logger.info("Starting Pinecone index refresh with GCS documents.")
 
-    client = get_gcs_client()
-    bucket = client.bucket(GCS_BUCKET_NAME)
-    
-    gcs_blobs = list(bucket.list_blobs(prefix=GCS_DOCS_PREFIX))
-    gcs_filenames = {Path(blob.name).name for blob in gcs_blobs if not blob.name.endswith("/")}
-    indexed_filenames = {meta["filename"] for meta in metadata if "filename" in meta}
-    
-    new_files_to_add = gcs_filenames - indexed_filenames
-    stale_files_to_remove = indexed_filenames - gcs_filenames
-    is_count_mismatched = (faiss_index.ntotal != len(chunks) or len(chunks) != len(metadata))
-    
-    full_reindex_needed = bool(stale_files_to_remove) or is_count_mismatched
-
-    if full_reindex_needed:
-        # --- Corrected Logging ---
-        logger.warning("Inconsistency detected! Performing a full re-index for the following reasons:")
+    try:
+        # Get all documents from GCS
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        gcs_blobs = list(bucket.list_blobs(prefix=GCS_DOCS_PREFIX))
+        gcs_filenames = {Path(blob.name).name for blob in gcs_blobs if not blob.name.endswith("/")}
+        
+        # Get all documents from Pinecone by querying for unique filenames
+        dummy_vector = [0.0] * OPENAI_EMBEDDING_DIMENSIONS
+        pinecone_response = pc_index.query(
+            vector=dummy_vector,
+            top_k=10000,  # Get as many as possible
+            include_metadata=True,
+            include_values=False
+        )
+        
+        pinecone_filenames = set()
+        for match in pinecone_response.matches:
+            if match.metadata and 'filename' in match.metadata:
+                pinecone_filenames.add(match.metadata['filename'])
+        
+        # Find differences
+        new_files_to_add = gcs_filenames - pinecone_filenames
+        stale_files_to_remove = pinecone_filenames - gcs_filenames
+        
+        removed_count = 0
+        added_count = 0
+        
+        # Remove stale files from Pinecone
         if stale_files_to_remove:
-            logger.warning(f"- Stale files found in index but not in GCS: {stale_files_to_remove}")
-        if is_count_mismatched:
-            logger.warning(f"- Mismatched counts: FAISS={faiss_index.ntotal}, Chunks={len(chunks)}, Metadata={len(metadata)}")
-        # --- End Corrected Logging ---
-
-        initialize_index()
-        all_chunks = []
-        all_metadata = []
-        
-        for blob in gcs_blobs:
-            filename = Path(blob.name).name
-            if not filename: continue
-
-            logger.info(f"[Full Re-index] Processing: {filename}")
-            with tempfile.TemporaryDirectory() as temp_dir:
-                temp_path = Path(temp_dir) / filename
+            logger.info(f"Removing {len(stale_files_to_remove)} stale documents from Pinecone: {stale_files_to_remove}")
+            for stale_filename in stale_files_to_remove:
                 try:
-                    blob.download_to_filename(str(temp_path))
-                    text = extract_text_from_file(temp_path)
-                    text_chunks = chunk_text(text)
+                    # Find all vectors for this document
+                    query_response = pc_index.query(
+                        vector=dummy_vector,
+                        filter={"filename": {"$eq": stale_filename}},
+                        top_k=10000,
+                        include_metadata=False,
+                        include_values=False
+                    )
                     
-                    if text_chunks:
-                        for chunk in text_chunks:
-                            all_chunks.append(chunk)
-                            all_metadata.append({"filename": filename})
+                    if query_response.matches:
+                        vector_ids = [match.id for match in query_response.matches]
+                        pc_index.delete(ids=vector_ids)
+                        removed_count += len(vector_ids)
+                        logger.info(f"Removed {len(vector_ids)} vectors for stale document: {stale_filename}")
+                        
                 except Exception as e:
-                    logger.error(f"[Full Re-index] Failed to process {filename}: {e}", exc_info=True)
-
-        if not all_chunks:
-            logger.info("Full re-index complete. No documents found to index.")
-            save_vector_db_to_gcs()
-            return {"message": "Full re-index complete. No documents found in GCS."}
-
-        logger.info(f"Generating embeddings for {len(all_chunks)} total chunks... (This may take several minutes on a CPU)")
-        all_embeddings = await get_embeddings(all_chunks)
-        new_ids = np.arange(len(all_chunks)).astype("int64")
-        faiss_index.add_with_ids(all_embeddings, new_ids)
+                    logger.error(f"Failed to remove stale document {stale_filename}: {e}")
         
-        for i, meta in enumerate(all_metadata):
-            meta['id'] = i
-        
-        chunks = all_chunks
-        metadata = all_metadata
-        
-        save_vector_db_to_gcs()
-        logger.info(f"Full re-index complete. Total chunks: {len(chunks)}")
-        return {"message": f"Full re-index complete. Processed {len(gcs_filenames)} documents. Total chunks: {len(chunks)}."}
-
-    elif new_files_to_add:
-        # (This part of the function remains the same as before)
-        logger.info(f"No inconsistencies found. Adding {len(new_files_to_add)} new document(s).")
-        # ... (rest of the incremental add logic)
-        new_count = 0
-        blobs_to_add = [b for b in gcs_blobs if Path(b.name).name in new_files_to_add]
-        for blob in blobs_to_add:
-            with tempfile.TemporaryDirectory() as temp_dir:
-                temp_path = Path(temp_dir) / Path(blob.name).name
-                blob.download_to_filename(str(temp_path))
+        # Add new files to Pinecone
+        if new_files_to_add:
+            logger.info(f"Adding {len(new_files_to_add)} new documents to Pinecone: {new_files_to_add}")
+            blobs_to_add = [b for b in gcs_blobs if Path(b.name).name in new_files_to_add]
+            
+            for blob in blobs_to_add:
+                filename = Path(blob.name).name
                 try:
-                    text = extract_text_from_file(temp_path)
-                    text_chunks = chunk_text(text)
-                    if not text_chunks:
-                        continue
-                    embeddings = await get_embeddings(text_chunks)
-                    if embeddings.size == 0:
-                        continue
-                    start_index = len(chunks)
-                    ids = np.arange(start_index, start_index + len(text_chunks)).astype("int64")
-                    faiss_index.add_with_ids(embeddings, ids)
-                    for i, chunk in enumerate(text_chunks):
-                        chunks.append(chunk)
-                        metadata.append({"id": start_index + i, "filename": Path(blob.name).name})
-                    new_count += 1
+                    with tempfile.TemporaryDirectory() as temp_dir:
+                        temp_path = Path(temp_dir) / filename
+                        blob.download_to_filename(str(temp_path))
+                        
+                        text = extract_text_from_file(temp_path)
+                        text_chunks = chunk_text(text)
+                        if not text_chunks:
+                            continue
+                            
+                        embeddings = await get_embeddings(text_chunks)
+                        if not embeddings:
+                            continue
+                        
+                        # Prepare vectors for Pinecone upsert
+                        vectors_to_upsert = []
+                        for i, (chunk, embedding) in enumerate(zip(text_chunks, embeddings)):
+                            vector_id = f"{filename}_{i}_{uuid4().hex[:8]}"
+                            vectors_to_upsert.append({
+                                "id": vector_id,
+                                "values": embedding,
+                                "metadata": {
+                                    "filename": filename,
+                                    "chunk_index": i,
+                                    "chunk_text": chunk,
+                                    "total_chunks": len(text_chunks)
+                                }
+                            })
+                        
+                        # Upsert vectors to Pinecone
+                        pc_index.upsert(vectors=vectors_to_upsert)
+                        added_count += len(vectors_to_upsert)
+                        logger.info(f"Added {len(vectors_to_upsert)} vectors for new document: {filename}")
+                        
                 except Exception as e:
-                    logger.error(f"Error processing new file {blob.name}: {e}", exc_info=True)
-        if new_count > 0:
-            save_vector_db_to_gcs()
-        return {"message": f"Refresh complete. Indexed {new_count} new document(s). Total chunks: {len(chunks)}"}
-
-    else:
-        logger.info("Refresh complete. No changes detected. Index is up to date.")
-        return {"message": "All GCS documents are already indexed and consistent."}
+                    logger.error(f"Failed to add new document {filename}: {e}")
+        
+        # Get final stats
+        stats = pc_index.describe_index_stats()
+        total_vectors = stats.total_vector_count
+        
+        if removed_count > 0 or added_count > 0:
+            message = f"Refresh complete. Removed {removed_count} stale vectors, added {added_count} new vectors. Total vectors: {total_vectors}"
+        else:
+            message = f"Refresh complete. Pinecone index is already synchronized with GCS. Total vectors: {total_vectors}"
+        
+        logger.info(message)
+        return {"message": message, "removed_vectors": removed_count, "added_vectors": added_count, "total_vectors": total_vectors}
+        
+    except Exception as e:
+        logger.error(f"Refresh failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to refresh index.")
 
 @app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document", tags=["Search AI"])
 async def upload_file(file: UploadFile = File(...)):
@@ -841,9 +668,21 @@ async def upload_file(file: UploadFile = File(...)):
         if not sanitized_filename or Path(sanitized_filename).suffix.lower() not in ALLOWED_EXTENSIONS:
             raise HTTPException(status_code=400, detail="Unsupported or unsafe file type.")
 
-        # Check for duplicates
-        if any(meta['filename'] == sanitized_filename for meta in metadata):
-            raise HTTPException(status_code=409, detail=f"Document '{sanitized_filename}' already exists. Please delete it first if you want to re-upload.")
+        if pc_index is None:
+            raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
+
+        # Check for duplicates by querying Pinecone for existing documents with this filename
+        try:
+            query_response = pc_index.query(
+                vector=[0.0] * OPENAI_EMBEDDING_DIMENSIONS,  # Dummy vector
+                filter={"filename": {"$eq": sanitized_filename}},
+                top_k=1,
+                include_metadata=True
+            )
+            if query_response.matches:
+                raise HTTPException(status_code=409, detail=f"Document '{sanitized_filename}' already exists. Please delete it first if you want to re-upload.")
+        except Exception as e:
+            logger.warning(f"Could not check for duplicates: {e}")
 
         with tempfile.TemporaryDirectory() as temp_dir:
             file_path = Path(temp_dir) / sanitized_filename
@@ -857,31 +696,44 @@ async def upload_file(file: UploadFile = File(...)):
                 raise HTTPException(status_code=400, detail="Failed to create text chunks from document.")
 
             new_embeddings = await get_embeddings(text_chunks)
-            if new_embeddings.size == 0:
+            if not new_embeddings:
                 raise HTTPException(status_code=500, detail="Failed to generate embeddings.")
 
-            start_index = len(chunks)
-            ids_to_add = np.arange(start_index, start_index + len(text_chunks)).astype('int64')
-            faiss_index.add_with_ids(new_embeddings, ids_to_add) # type: ignore
+            # Prepare vectors for Pinecone upsert
+            vectors_to_upsert = []
+            for i, (chunk, embedding) in enumerate(zip(text_chunks, new_embeddings)):
+                vector_id = f"{sanitized_filename}_{i}_{uuid4().hex[:8]}"
+                vectors_to_upsert.append({
+                    "id": vector_id,
+                    "values": embedding,
+                    "metadata": {
+                        "filename": sanitized_filename,
+                        "chunk_index": i,
+                        "chunk_text": chunk,
+                        "total_chunks": len(text_chunks)
+                    }
+                })
 
-            for i, chunk in enumerate(text_chunks):
-                chunk_id = start_index + i
-                chunks.append(chunk)
-                metadata.append({"id": chunk_id, "filename": sanitized_filename})
+            # Upsert vectors to Pinecone
+            pc_index.upsert(vectors=vectors_to_upsert)
+            logger.info(f"Successfully upserted {len(vectors_to_upsert)} vectors to Pinecone for {sanitized_filename}")
 
-            save_vector_db_to_gcs()
-
+            # Upload original document to GCS
             client = get_gcs_client()
             bucket = client.bucket(GCS_BUCKET_NAME)
             blob = bucket.blob(f"{GCS_DOCS_PREFIX}{sanitized_filename}")
             blob.upload_from_filename(str(file_path))
             logger.info(f"Uploaded original document to gs://{GCS_BUCKET_NAME}/{blob.name}")
 
+            # Get current total chunks from Pinecone
+            stats = pc_index.describe_index_stats()
+            total_vectors = stats.total_vector_count
+
             return UploadResponse(
                 message="File uploaded and processed successfully",
                 filename=sanitized_filename,
                 chunks_added=len(text_chunks),
-                total_chunks=len(chunks)
+                total_chunks=total_vectors
             )
     except HTTPException as e:
         logger.error(f"HTTP exception during upload: {e.detail}")
@@ -901,22 +753,42 @@ async def ask_question(request: AskRequest):
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
-    if faiss_index is None or faiss_index.ntotal == 0:
-        raise HTTPException(status_code=404, detail="No documents uploaded or indexed yet.")
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
 
-    query_embedding = await get_embeddings([f"query: {question}"])
-    if query_embedding.size == 0:
+    # Check if index has any vectors
+    try:
+        stats = pc_index.describe_index_stats()
+        if stats.total_vector_count == 0:
+            raise HTTPException(status_code=404, detail="No documents uploaded or indexed yet.")
+    except Exception as e:
+        logger.error(f"Could not get index stats: {e}")
+        raise HTTPException(status_code=500, detail="Could not access vector index.")
+
+    query_embedding = await get_embeddings([question])
+    if not query_embedding:
         raise HTTPException(status_code=500, detail="Could not generate embedding for the question.")
 
-    k = min(TOP_K, faiss_index.ntotal)
-    distances, labels = faiss_index.search(query_embedding, k)  # type: ignore
+    # Query Pinecone for similar vectors
+    try:
+        query_response = pc_index.query(
+            vector=query_embedding[0],  # First (and only) embedding
+            top_k=TOP_K,
+            include_metadata=True,
+            include_values=False
+        )
+    except Exception as e:
+        logger.error(f"Pinecone query failed: {e}")
+        raise HTTPException(status_code=500, detail="Vector search failed.")
 
     relevant_chunks, sources = [], set()
-    for i, chunk_id in enumerate(labels[0]):
-        if chunk_id != -1 and distances[0][i] > 0.3:
-            relevant_chunks.append(chunks[chunk_id])
-            if 'filename' in metadata[chunk_id]:
-                sources.add(metadata[chunk_id]["filename"])
+    for match in query_response.matches:
+        # Filter by similarity score (0.3 threshold, but Pinecone scores are different from FAISS)
+        if match.score > 0.7:  # Adjust threshold for cosine similarity
+            if match.metadata and 'chunk_text' in match.metadata:
+                relevant_chunks.append(match.metadata['chunk_text'])
+                if 'filename' in match.metadata:
+                    sources.add(match.metadata['filename'])
 
     clean_answer = "I couldn't find relevant information in the uploaded documents to answer your question."
     sales_followups_list = []
@@ -1065,31 +937,94 @@ async def get_questions(request: GetQuestionsRequest):
 
 
 @app.get("/documents", summary="List all indexed documents and metadata")
-def list_documents():
-    docs = {}
-    for meta in metadata:
-        fname = meta.get("filename")
-        chunk_id = meta.get("id")
-        if fname and chunk_id is not None:
-            docs.setdefault(fname, []).append(chunk_id)
-    return [{"filename": fname, "chunk_ids": ids, "total_chunks": len(ids)} for fname, ids in docs.items()]
+async def list_documents():
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
+    
+    try:
+        # Query all vectors to get document information
+        # Since Pinecone doesn't have a direct "list all" method, we'll use fetch with dummy query
+        # or query with a very broad search to get document metadata
+        docs = {}
+        
+        # Use a dummy query to get some vectors and extract unique filenames
+        dummy_vector = [0.0] * OPENAI_EMBEDDING_DIMENSIONS
+        
+        # Query with a large top_k to get as many vectors as possible
+        # Note: Pinecone has limits on top_k, typically 10000
+        query_response = pc_index.query(
+            vector=dummy_vector,
+            top_k=10000,  # Get as many as possible
+            include_metadata=True,
+            include_values=False
+        )
+        
+        # Group by filename
+        for match in query_response.matches:
+            if match.metadata and 'filename' in match.metadata:
+                fname = match.metadata['filename']
+                vector_id = match.id
+                if fname not in docs:
+                    docs[fname] = []
+                docs[fname].append(vector_id)
+        
+        return [{"filename": fname, "chunk_ids": ids, "total_chunks": len(ids)} for fname, ids in docs.items()]
+        
+    except Exception as e:
+        logger.error(f"Failed to list documents: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve document list.")
 
 @app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings", tags=["Document Management"])
-async def delete_document(filename: str, background_tasks: BackgroundTasks):
+async def delete_document(filename: str):
     """
-    Responds immediately and schedules a background task to delete a document
-    and rebuild the search index.
+    Deletes all vectors associated with a document from Pinecone and removes the document from GCS.
     """
     sanitized_filename = sanitize_filename(filename)
+    
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
 
-    if not any(meta.get('filename') == sanitized_filename for meta in metadata):
-        raise HTTPException(status_code=404, detail=f"Document '{sanitized_filename}' not found.")
-
-    background_tasks.add_task(rebuild_index_and_cleanup_task, sanitized_filename)
-
-    return {
-        "message": f"Deletion of '{sanitized_filename}' initiated. Index rebuild will run in the background."
-    }
+    try:
+        # First, find all vectors for this document
+        dummy_vector = [0.0] * OPENAI_EMBEDDING_DIMENSIONS
+        query_response = pc_index.query(
+            vector=dummy_vector,
+            filter={"filename": {"$eq": sanitized_filename}},
+            top_k=10000,  # Get all vectors for this document
+            include_metadata=True,
+            include_values=False
+        )
+        
+        if not query_response.matches:
+            raise HTTPException(status_code=404, detail=f"Document '{sanitized_filename}' not found.")
+        
+        # Extract vector IDs to delete
+        vector_ids = [match.id for match in query_response.matches]
+        
+        # Delete vectors from Pinecone
+        pc_index.delete(ids=vector_ids)
+        logger.info(f"Deleted {len(vector_ids)} vectors for document '{sanitized_filename}' from Pinecone")
+        
+        # Delete the original document from GCS
+        try:
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            blob = bucket.blob(f"{GCS_DOCS_PREFIX}{sanitized_filename}")
+            if blob.exists():
+                blob.delete()
+                logger.info(f"Deleted document '{sanitized_filename}' from GCS")
+        except Exception as e:
+            logger.warning(f"Could not delete document from GCS: {e}")
+        
+        return {
+            "message": f"Document '{sanitized_filename}' and its {len(vector_ids)} chunks have been deleted successfully."
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to delete document '{sanitized_filename}': {e}")
+        raise HTTPException(status_code=500, detail="Failed to delete document.")
 
 @app.get("/download/{filename}", summary="Download or view a document from GCS", tags=["Document Management"])
 async def download_document(filename: str, background_tasks: BackgroundTasks):
@@ -1140,16 +1075,50 @@ async def download_document(filename: str, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=500, detail="Failed to download file from cloud storage.")
 
 @app.delete("/reset", summary="Delete all documents and vector DB", tags=["Document Management"])
-def delete_all_documents():
-    initialize_index()
-    save_vector_db_to_gcs()
+async def delete_all_documents():
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
 
     client = get_gcs_client()
     bucket = client.bucket(GCS_BUCKET_NAME)
 
     deleted_blobs = []
+    deleted_vectors = 0
+    
     try:
-        # List and delete all blobs under the GCS_DOCS_PREFIX
+        # Delete all vectors from Pinecone
+        # Pinecone doesn't have a "delete all" command, so we need to delete by namespace or recreate the index
+        # For now, we'll delete all vectors by querying and deleting in batches
+        
+        # Get all vector IDs by querying with a dummy vector
+        dummy_vector = [0.0] * OPENAI_EMBEDDING_DIMENSIONS
+        
+        # Query all vectors in batches and delete them
+        while True:
+            query_response = pc_index.query(
+                vector=dummy_vector,
+                top_k=10000,  # Max batch size
+                include_metadata=False,
+                include_values=False
+            )
+            
+            if not query_response.matches:
+                break  # No more vectors to delete
+            
+            # Extract vector IDs and delete them
+            vector_ids = [match.id for match in query_response.matches]
+            pc_index.delete(ids=vector_ids)
+            deleted_vectors += len(vector_ids)
+            
+            logger.info(f"Deleted batch of {len(vector_ids)} vectors from Pinecone")
+            
+            # If we got fewer than the max, we're done
+            if len(vector_ids) < 10000:
+                break
+        
+        logger.info(f"Deleted total of {deleted_vectors} vectors from Pinecone.")
+
+        # Delete all documents from GCS
         blobs_to_delete = list(bucket.list_blobs(prefix=GCS_DOCS_PREFIX))
         for blob in blobs_to_delete:
             blob.delete()
@@ -1157,39 +1126,73 @@ def delete_all_documents():
 
         logger.info(f"Deleted {len(deleted_blobs)} documents from GCS.")
 
-        # Ensure vector store blobs are also deleted from GCS
-        for vs_blob_name in [GCS_INDEX_BLOB_NAME, GCS_METADATA_BLOB_NAME]:
-            vs_blob = bucket.blob(vs_blob_name)
-            if vs_blob.exists():
-                vs_blob.delete()
-                deleted_blobs.append(vs_blob_name)
-                logger.info(f"Deleted vector store component from GCS: {vs_blob_name}")
-
     except Exception as e:
-        logger.error(f"Error deleting GCS documents during reset: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to delete all documents from cloud storage.")
+        logger.error(f"Error during reset: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to delete all documents and vectors.")
 
-    return {"message": "All documents and vector DB deleted.", "deleted_files": deleted_blobs}
+    return {
+        "message": "All documents and vectors deleted successfully.", 
+        "deleted_files": deleted_blobs,
+        "deleted_vectors": deleted_vectors
+    }
 
 @app.get("/chunks", summary="Get all chunks and their metadata", tags=["Document Management"])
-def get_all_chunks():
+async def get_all_chunks():
     """
     Returns all chunks and their metadata as a JSON array.
     Each item contains: id, filename, chunk
     """
-    results = []
-    # Iterate over the in-memory metadata and chunks lists
-    for i, meta_item in enumerate(metadata):
-        # Ensure 'id' and 'filename' exist in metadata, and 'chunks' has the corresponding index
-        chunk_id = meta_item.get("id")
-        filename = meta_item.get("filename")
-        if chunk_id is not None and filename is not None and i < len(chunks):
-            results.append({
-                "id": chunk_id,
-                "filename": filename,
-                "chunk": chunks[i]
-            })
-    return results
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
+    
+    try:
+        results = []
+        
+        # Query all vectors to get their metadata (including chunk text)
+        dummy_vector = [0.0] * OPENAI_EMBEDDING_DIMENSIONS
+        
+        # Query in batches to get all vectors
+        processed_ids = set()
+        batch_size = 10000
+        
+        while True:
+            query_response = pc_index.query(
+                vector=dummy_vector,
+                top_k=batch_size,
+                include_metadata=True,
+                include_values=False
+            )
+            
+            if not query_response.matches:
+                break
+            
+            # Process the batch
+            batch_results = []
+            for match in query_response.matches:
+                if match.id not in processed_ids and match.metadata:
+                    chunk_data = {
+                        "id": match.id,
+                        "filename": match.metadata.get("filename", "unknown"),
+                        "chunk": match.metadata.get("chunk_text", ""),
+                        "chunk_index": match.metadata.get("chunk_index", 0)
+                    }
+                    batch_results.append(chunk_data)
+                    processed_ids.add(match.id)
+            
+            results.extend(batch_results)
+            
+            # If we got fewer than the batch size, we're done
+            if len(query_response.matches) < batch_size:
+                break
+        
+        # Sort by filename and chunk_index for better readability
+        results.sort(key=lambda x: (x["filename"], x["chunk_index"]))
+        
+        return results
+        
+    except Exception as e:
+        logger.error(f"Failed to get chunks: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve chunks.")
 
 # --- Helper Functions ---
 
@@ -1303,21 +1306,41 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
     parsed = urlparse(url)
     clean_hostname = re.sub(r'[^a-zA-Z0-9_\-]', '_', parsed.hostname or "unknown_host")
     sanitized_filename = f"crawled_{clean_hostname}_{uuid4().hex[:8]}.html"
-    if any(meta.get('filename') == sanitized_filename for meta in metadata):
-        sanitized_filename = f"crawled_{clean_hostname}_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:4]}.html"
+    
+    # Check for duplicates in Pinecone
+    if pc_index is not None:
+        try:
+            query_response = pc_index.query(
+                vector=[0.0] * OPENAI_EMBEDDING_DIMENSIONS,
+                filter={"filename": {"$eq": sanitized_filename}},
+                top_k=1,
+                include_metadata=True
+            )
+            if query_response.matches:
+                sanitized_filename = f"crawled_{clean_hostname}_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:4]}.html"
+        except Exception as e:
+            logger.warning(f"Could not check for duplicates in Pinecone: {e}")
 
-    # Indexing logic remains the same
-    start_index = len(chunks)
-    ids_to_add = np.arange(start_index, start_index + len(text_chunks)).astype('int64')
-    faiss_index.add_with_ids(new_embeddings, ids_to_add)  # type: ignore
+    # Prepare vectors for Pinecone upsert
+    vectors_to_upsert = []
+    for i, (chunk, embedding) in enumerate(zip(text_chunks, new_embeddings)):
+        vector_id = f"{sanitized_filename}_{i}_{uuid4().hex[:8]}"
+        vectors_to_upsert.append({
+            "id": vector_id,
+            "values": embedding,
+            "metadata": {
+                "filename": sanitized_filename,
+                "chunk_index": i,
+                "chunk_text": chunk,
+                "total_chunks": len(text_chunks),
+                "source_url": str(url)
+            }
+        })
 
-    for i, chunk in enumerate(text_chunks):
-        chunk_id = start_index + i
-        chunks.append(chunk)
-        metadata.append({"id": chunk_id, "filename": sanitized_filename, "source_url": url})
-
-    # FIX 2: Offload the synchronous GCS save operation for the vector DB to a thread.
-    await asyncio.to_thread(save_vector_db_to_gcs)
+    # Upsert vectors to Pinecone
+    if pc_index is not None:
+        pc_index.upsert(vectors=vectors_to_upsert)
+        logger.info(f"Successfully upserted {len(vectors_to_upsert)} vectors to Pinecone for crawled content: {sanitized_filename}")
 
     # FIX 3: Use aiofiles for async file writing and offload the GCS upload for the raw HTML.
     temp_html_path = None
@@ -1357,39 +1380,132 @@ async def crawl_and_extract(request: CrawlRequest = Body(...)):
     )
 
 @app.get("/website/url/{identifier}", response_model=WebsiteURLResponse, summary="Get the original source URL for a crawled document", tags=["Website"])
-def get_website_url(identifier: str):
+async def get_website_url(identifier: str):
     """
     Retrieves the original source URL for a crawled document by its filename or the URL itself.
     """
-    # Search through the metadata for a match on either filename or source_url
-    for meta in metadata:
-        is_match = (meta.get('filename') == identifier) or (meta.get('source_url') == identifier)
-        if is_match:
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
+    
+    try:
+        # Query Pinecone for vectors matching the identifier (either by filename or source_url)
+        dummy_vector = [0.0] * OPENAI_EMBEDDING_DIMENSIONS
+        
+        # Try to find by filename first
+        query_response = pc_index.query(
+            vector=dummy_vector,
+            filter={"filename": {"$eq": identifier}},
+            top_k=1,
+            include_metadata=True,
+            include_values=False
+        )
+        
+        if query_response.matches and query_response.matches[0].metadata:
+            meta = query_response.matches[0].metadata
             source_url = meta.get('source_url')
             filename = meta.get('filename')
             if source_url and filename:
-                 # Found a matching entry, return the source URL and filename
+                return WebsiteURLResponse(source_url=source_url, filename=filename)
+        
+        # If not found by filename, try by source_url
+        query_response = pc_index.query(
+            vector=dummy_vector,
+            filter={"source_url": {"$eq": identifier}},
+            top_k=1,
+            include_metadata=True,
+            include_values=False
+        )
+        
+        if query_response.matches and query_response.matches[0].metadata:
+            meta = query_response.matches[0].metadata
+            source_url = meta.get('source_url')
+            filename = meta.get('filename')
+            if source_url and filename:
                 return WebsiteURLResponse(source_url=source_url, filename=filename)
 
-    # If the loop completes without finding a match, raise a 404 error
-    raise HTTPException(status_code=404, detail=f"No source URL found for identifier '{identifier}'.")
+        # If no matches found, raise 404
+        raise HTTPException(status_code=404, detail=f"No source URL found for identifier '{identifier}'.")
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to retrieve website URL for {identifier}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve website information.")
 
 @app.delete("/website/{website}", summary="Delete a Website's Embeddings", tags=["Website"])
-async def delete_website(website: str, background_tasks: BackgroundTasks):
+async def delete_website(website: str):
     """
-    Responds immediately and schedules a background task to delete all data
-    associated with a crawled website URL or its generated filename.
+    Deletes all vectors associated with a website URL or filename from Pinecone and removes the document from GCS.
     """
-    # Quick check to see if the website data exists before starting a task
-    if not any(meta.get('source_url') == website or meta.get('filename') == website for meta in metadata):
-        raise HTTPException(status_code=404, detail=f"Website or document '{website}' not found.")
+    if pc_index is None:
+        raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
 
-    # Schedule the background task
-    background_tasks.add_task(rebuild_after_website_delete_task, website)
-
-    return {
-        "message": f"Deletion for '{website}' initiated. The index will be rebuilt in the background."
-    }
+    try:
+        # Find all vectors for this website (by source_url or filename)
+        dummy_vector = [0.0] * OPENAI_EMBEDDING_DIMENSIONS
+        
+        # Query for vectors with matching source_url
+        query_response_url = pc_index.query(
+            vector=dummy_vector,
+            filter={"source_url": {"$eq": website}},
+            top_k=10000,
+            include_metadata=True,
+            include_values=False
+        )
+        
+        # Query for vectors with matching filename
+        query_response_filename = pc_index.query(
+            vector=dummy_vector,
+            filter={"filename": {"$eq": website}},
+            top_k=10000,
+            include_metadata=True,
+            include_values=False
+        )
+        
+        # Combine results and deduplicate
+        all_matches = {}
+        for match in query_response_url.matches + query_response_filename.matches:
+            all_matches[match.id] = match
+        
+        if not all_matches:
+            raise HTTPException(status_code=404, detail=f"Website or document '{website}' not found.")
+        
+        # Extract vector IDs and filenames to delete
+        vector_ids = list(all_matches.keys())
+        filenames_to_delete = set()
+        for match in all_matches.values():
+            if match.metadata and 'filename' in match.metadata:
+                filenames_to_delete.add(match.metadata['filename'])
+        
+        # Delete vectors from Pinecone
+        pc_index.delete(ids=vector_ids)
+        logger.info(f"Deleted {len(vector_ids)} vectors for website '{website}' from Pinecone")
+        
+        # Delete the original documents from GCS
+        try:
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            deleted_files = []
+            for filename in filenames_to_delete:
+                blob = bucket.blob(f"{GCS_DOCS_PREFIX}{filename}")
+                if blob.exists():
+                    blob.delete()
+                    deleted_files.append(filename)
+                    logger.info(f"Deleted crawled document '{filename}' from GCS")
+        except Exception as e:
+            logger.warning(f"Could not delete some documents from GCS: {e}")
+        
+        return {
+            "message": f"Website '{website}' and its {len(vector_ids)} chunks have been deleted successfully.",
+            "deleted_vectors": len(vector_ids),
+            "deleted_files": list(filenames_to_delete)
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to delete website '{website}': {e}")
+        raise HTTPException(status_code=500, detail="Failed to delete website.")
     
 # --- AI Training --- #
 
@@ -2498,7 +2614,7 @@ class SentimentAnalyzer:
                 raise HTTPException(status_code=500, detail="API key is not configured on the server.")
 
             headers = {
-                "X-API-Key": 'cJ9iqEY7H1VXrprR2y3N5P9nY9c0lDvzbqBFJRfr'  # <-- Add the authentication header
+                "X-API-Key": api_key  # <-- Add the authentication header
             }
             async with httpx.AsyncClient() as client:
                 response = await client.get(f"https://sales-assistant-service-822359826336.asia-south1.run.app/vexa/transcripts/{platform}/{meeting_id}",
@@ -3162,12 +3278,12 @@ async def get_buying_signals_only(platform: str, meeting_id: str):
 # --- Graph RAG --- #
 
 # API Keys
-COHERE_API_KEY="Irw89AunBE04841KAEnLp3TJH1Ubyrk72Uhe5qZY"
+COHERE_API_KEY=os.getenv("COHERE_API_KEY")
 
 # Neo4j Database
-NEO4J_URI="neo4j+s://e2885109.databases.neo4j.io"
-NEO4J_USER="neo4j"
-NEO4J_PASSWORD="aeGjnEVaBsRR3v78ZaWsvNFNjjoCqaEr8RO40o7XiWs"
+NEO4J_URI=os.getenv("NEO4J_URI")
+NEO4J_USER=os.getenv("NEO4J_USER")
+NEO4J_PASSWORD=os.getenv("NEO4J_PASSWORD")
 
 from langchain_groq import ChatGroq
 from langchain_openai import OpenAIEmbeddings

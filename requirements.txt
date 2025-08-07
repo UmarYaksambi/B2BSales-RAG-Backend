@@ -14,12 +14,10 @@ pytesseract
 python-docx
 openpyxl
 python-pptx
-faiss-cpu
+pinecone-client
 numpy
 tiktoken
 PyMuPDF
-torch
-transformers
 lxml-html-clean
 openai
 langchain
