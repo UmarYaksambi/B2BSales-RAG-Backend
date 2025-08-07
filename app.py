@@ -47,6 +47,8 @@ from collections import defaultdict, Counter
 import openai
 import base64
 from pydub import AudioSegment
+import noisereduce as nr
+from scipy.io import wavfile
 
 # --- Logging Setup ---
 # Configure logging to be more verbose, especially for startup.
@@ -3320,99 +3322,104 @@ async def ask_beyond(request: AskRequestTrain):
         raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
 # --- Hot Mic Endpoints --- #
+class HotMicTranscriptionRequest(BaseModel):
+    audio_data: str
+    meeting_url: str
+    prompt: Optional[str] = None
 
 @app.post("/hotmic/transcribe", summary="Transcribe audio chunk using Whisper", tags=["Hot Mic"])
-async def transcribe_audio_chunk(
-    audio_data: str = Body(...),
-    meeting_url: str = Body(...)
-):
+async def transcribe_audio_chunk(request: HotMicTranscriptionRequest = Body(...)):
     """
-    Transcribe audio chunk using OpenAI Whisper API and store as transcript segments
+    Cleans audio for noise, transcribes with speaker diarization, and stores segments.
     """
+    if not hasattr(app.state, 'hotmic_transcripts'):
+        app.state.hotmic_transcripts = {}
+
     try:
-        logger.info(f"Received transcription request for meeting: {meeting_url}")
-        
-        # Decode base64 audio data
+        audio_bytes = base64.b64decode(request.audio_data)
+    except Exception as e:
+        logger.error(f"Failed to decode base64 audio data: {e}", exc_info=True)
+        raise HTTPException(status_code=400, detail="Invalid base64 audio data")
+
+    # Use a temporary directory to handle multiple files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_webm_path = os.path.join(temp_dir, "input.webm")
+        temp_wav_path = os.path.join(temp_dir, "output.wav")
+
         try:
-            audio_bytes = base64.b64decode(audio_data)
-            logger.info(f"Decoded audio data: {len(audio_bytes)} bytes")
-        except Exception as e:
-            logger.error(f"Failed to decode base64 audio data: {e}")
-            raise HTTPException(status_code=400, detail=f"Invalid base64 audio data: {str(e)}")
-        
-        # Create a temporary file for Whisper API
-        with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as temp_audio:
-            temp_audio.write(audio_bytes)
-            temp_audio_path = temp_audio.name
-        
-        wav_path = None
-        try:
-            # Convert to format Whisper likes (if needed)
-            logger.info("Converting audio to WAV format...")
-            audio = AudioSegment.from_file(temp_audio_path)
-            wav_path = temp_audio_path.replace(".webm", ".wav")
-            audio.export(wav_path, format="wav")
-            logger.info(f"Audio converted successfully: {wav_path}")
-            
-            # Call Whisper API
-            logger.info("Calling Whisper API...")
+            # 1. Save initial audio
+            async with aiofiles.open(temp_webm_path, 'wb') as f:
+                await f.write(audio_bytes)
+
+            # 2. Convert to WAV
+            audio = AudioSegment.from_file(temp_webm_path)
+            audio.export(temp_wav_path, format="wav")
+
+            # --- NEW NOISE REDUCTION STEP ---
+            # 3. Read the WAV file and perform noise reduction
+            rate, data = wavfile.read(temp_wav_path)
+            # Perform noise reduction
+            reduced_noise_data = nr.reduce_noise(y=data, sr=rate)
+            # 4. Save the new, cleaned WAV file
+            wavfile.write(temp_wav_path, rate, reduced_noise_data)
+            logger.info("Successfully reduced noise from audio chunk.")
+            # --- END OF NEW STEP ---
+
+            # 5. Send the CLEANED audio file to Whisper
             client = get_openai_client()
-            with open(wav_path, "rb") as audio_file:
+            with open(temp_wav_path, "rb") as audio_file:
                 transcript_response = await asyncio.to_thread(
                     client.audio.transcriptions.create,
                     model="whisper-1",
                     file=audio_file,
                     language="en",
+                    prompt=request.prompt,
                     response_format="verbose_json",
-                    timestamp_granularities=["word"]
+                    timestamp_granularities=["word"],
+                    diarize=True,
                 )
             
-            logger.info(f"Whisper API response: {transcript_response.text}")
-            
-            # Create transcript segment in the same format as Vexa
-            timestamp = datetime.now().isoformat()
-            segment = {
-                "id": int(datetime.now().timestamp() * 1000),
-                "start": 0,
-                "end": len(audio_bytes) / 16000,  # Approximate duration
-                "text": transcript_response.text,
-                "language": "en",
-                "created_at": timestamp,
-                "speaker": "User",  # Default speaker
-                "absolute_start_time": timestamp,
-                "absolute_end_time": timestamp
-            }
-            
-            # Store in a simple in-memory cache for this meeting
-            meeting_id = meeting_url.split('/')[-1] if meeting_url else "default"
-            if not hasattr(app.state, 'hotmic_transcripts'):
-                app.state.hotmic_transcripts = {}
-            
+            new_segments = []
+            if transcript_response.words:
+                current_speaker = transcript_response.words[0].speaker
+                current_text = ""
+                segment_start_time = transcript_response.words[0].start
+                
+                for word in transcript_response.words:
+                    if word.speaker != current_speaker and current_text:
+                        new_segments.append({
+                            "id": int(segment_start_time * 1000), "text": current_text.strip(),
+                            "speaker": f"Speaker {current_speaker + 1}", "start": segment_start_time, "end": word.start, "language": "en",
+                            "created_at": datetime.now(timezone.utc).isoformat(),
+                            "absolute_start_time": datetime.now(timezone.utc).isoformat(),
+                            "absolute_end_time": datetime.now(timezone.utc).isoformat(),
+                        })
+                        current_speaker = word.speaker
+                        current_text = ""
+                        segment_start_time = word.start
+                    
+                    current_text += word.word + " "
+
+                new_segments.append({
+                    "id": int(segment_start_time * 1000), "text": current_text.strip(),
+                    "speaker": f"Speaker {current_speaker + 1}", "start": segment_start_time, "end": transcript_response.words[-1].end, "language": "en",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "absolute_start_time": datetime.now(timezone.utc).isoformat(),
+                    "absolute_end_time": datetime.now(timezone.utc).isoformat(),
+                })
+
+            meeting_id = request.meeting_url.split('//')[-1]
             if meeting_id not in app.state.hotmic_transcripts:
                 app.state.hotmic_transcripts[meeting_id] = []
             
-            app.state.hotmic_transcripts[meeting_id].append(segment)
-            logger.info(f"Stored transcript for meeting {meeting_id}: {transcript_response.text}")
-            
-            return {
-                "success": True,
-                "transcript": transcript_response.text,
-                "segment": segment
-            }
-            
-        finally:
-            if os.path.exists(temp_audio_path):
-                os.remove(temp_audio_path)
-                logger.info(f"Cleaned up temp file: {temp_audio_path}")
-            if wav_path and os.path.exists(wav_path):
-                os.remove(wav_path)
-                logger.info(f"Cleaned up WAV file: {wav_path}")
-                
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error transcribing audio: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
+            app.state.hotmic_transcripts[meeting_id].extend(new_segments)
+            logger.info(f"Stored {len(new_segments)} new diarized segments for meeting {meeting_id}")
+
+            return {"success": True, "segments": new_segments}
+
+        except Exception as e:
+            logger.error(f"Error transcribing audio: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="Transcription failed")
 
 @app.get("/hotmic/transcript/{meeting_id}", summary="Get Hot Mic transcript", tags=["Hot Mic"])
 async def get_hotmic_transcript(meeting_id: str):

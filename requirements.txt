@@ -30,3 +30,5 @@ cohere
 aiofiles
 PyPDF2
 pydub
+noisereduce
+scipy
