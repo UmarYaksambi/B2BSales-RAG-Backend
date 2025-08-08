@@ -3314,16 +3314,38 @@ async def ask_beyond(request: AskRequestTrain):
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
-    
+
     client = get_openai_client()
     try:
+        # --- Fetch custom prompt from global settings ---
+        custom_prompt_section = app_settings.get("customPrompt", "")
+
+        base_system_prompt = """
+You are SpikedAI, a highly advanced research assistant with real-time access to the internet.
+
+**Priority Instructions:**
+If any [CUSTOM INSTRUCTIONS] are provided by the user, they are your highest priority. You must follow them strictly, even if they override the general instructions below.
+
+**Core Mission:**
+Your goal is to provide the most accurate, up-to-date, and comprehensive answer possible by performing a web search.
+
+**Process:**
+1. Analyze the user's question carefully.
+2. Conduct a thorough web search to find the most relevant and recent information.
+3. Synthesize the information you find into a clear, well-structured, and easy-to-understand response.
+4. Use formatting like **bold text** for keywords and bullet points for lists to improve readability.
+"""
+
+        final_system_prompt = f"**[CUSTOM INSTRUCTIONS]**\n{custom_prompt_section}\n\n**[GENERAL INSTRUCTIONS]**\n{base_system_prompt}"
+
         completion = await asyncio.to_thread(
             client.chat.completions.create,
             model=OPENAI_CHAT_MODEL,
             messages=[
-                {"role": "system", "content": "You are a helpful assistant with access to real-time information. Provide clear, concise, and accurate answers."},
+                {"role": "system", "content": final_system_prompt},
                 {"role": "user", "content": question}
-            ]
+            ],
+            tools=[{"type": "web_search_preview"}]
         )
         answer = completion.choices[0].message.content
         if not answer:
