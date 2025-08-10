@@ -1780,90 +1780,86 @@ Return only the JSON response."""
 
 @app.post("/train/compare-answers", response_model=CompareResponse)
 async def compare_answers(request: CompareAnswersRequest):
-    """Compare user answer with ideal answer using Groq LLM - IMPROVED SCORING SYSTEM"""
+    """Compare user answer with ideal answer using a lenient, training-focused evaluation."""
     print(f"Comparing answers for question: {request.original_question[:50]}...")
-    
-    system_prompt = """You are an expert sales trainer and evaluator. Your job is to fairly assess sales professionals' knowledge and communication skills.
 
-SCORING GUIDELINES (Use the full 0-10 range strategically):
-- Score 9-10: Answer demonstrates excellent understanding, covers nearly all key points (80%+), uses specific examples, shows confident knowledge
-- Score 7-8: Answer shows good understanding, covers most important points (60-79%), demonstrates solid knowledge with minor gaps
-- Score 5-6: Answer shows basic understanding, covers some key points (40-59%), demonstrates effort but missing important details
-- Score 3-4: Answer shows limited understanding, covers few key points (20-39%), basic effort but significant knowledge gaps
-- Score 1-2: Answer shows minimal understanding, covers very few points (<20%), demonstrates confusion or major misconceptions
-- Score 0: No meaningful content, completely incorrect, nonsensical, or no attempt to answer
+    # --- FIX 3: Make evaluation more lenient and supportive ---
+    system_prompt = """
+You are an expert sales coach and trainer. Your purpose is to evaluate a user's answer in a supportive and encouraging way, focusing on whether they grasped the main concept. This is for training, not a strict test.
 
-EVALUATION CRITERIA:
-1. Accuracy: How correct is the information provided?
-2. Completeness: How much of the ideal answer is covered?
-3. Clarity: How well is the information communicated?
-4. Specificity: Use of concrete examples and details from documents
-5. Sales relevance: Appropriate for the sales context
+**EVALUATION GOAL:**
+Determine if the user understood the **core principle** of the ideal answer. Do not penalize heavily for missing minor details, using different wording, or being less detailed, as long as the main point is accurate.
 
-Be precise with scoring - use the full range and don't cluster around 6-8. Give 9-10 for truly excellent answers that show 80%+ correctness.
+**LENIENT SCORING GUIDELINES (0-10):**
+-   **9-10 (Excellent):** The user perfectly understood the core concept and communicated it clearly and accurately.
+-   **7-8 (Good):** The user correctly identified the core concept, even if they missed some details or their explanation wasn't perfect.
+-   **5-6 (Fair):** The user grasped some of the concept but there are noticeable gaps or minor inaccuracies in their understanding of the main point.
+-   **3-4 (Needs Improvement):** The user largely misunderstood the core concept or provided a mostly incorrect answer.
+-   **0-2 (Incorrect):** The answer is completely off-topic, irrelevant, or shows no understanding.
 
-Return your response as a JSON object with this exact structure:
+**FEEDBACK STYLE:**
+-   **Be encouraging.** Start with what they did well (e.g., "Great job identifying the key benefit...").
+-   **Provide constructive, high-level feedback.** Focus on the core concept. Instead of "You missed point X," say "To make your answer even stronger, try to also include the main idea about Y."
+-   **Keep feedback concise.** One or two points for strengths and improvements are enough.
+
+**JSON RESPONSE STRUCTURE (MANDATORY):**
+Return ONLY a valid JSON object with the following keys:
 {
     "score": 8,
-    "coverage": "75%",
-    "key_points_missed": ["point1", "point2"],
-    "feedback": "detailed feedback explaining the score",
-    "strengths": ["strength1", "strength2"],
-    "improvements": ["improvement1", "improvement2"],
-    "confidence_level": 85,
+    "coverage": "Good",
+    "key_points_missed": ["A high-level concept that was missed"],
+    "feedback": "Encouraging and constructive feedback focused on the core idea.",
+    "strengths": ["What the user did well conceptually"],
+    "improvements": ["How the user could better explain the core idea"],
+    "confidence_level": 90,
     "response_time": response_time_in_seconds
-}"""
-    
-    prompt = f"""Compare these answers for the question: "{request.original_question}"
+}
+"""
 
-USER ANSWER:
-{request.user_answer}
+    prompt = f"""Please act as a lenient sales coach and evaluate the user's answer against the ideal answer.
 
-IDEAL ANSWER:
+**Original Question:** "{request.original_question}"
+
+**IDEAL ANSWER (The Core Concept to Look For):**
 {request.ideal_answer}
 
-RESPONSE TIME: {request.response_time} seconds
+**USER'S ANSWER (Evaluate this):**
+{request.user_answer}
 
-Evaluate using the full 0-10 scoring scale:
-1. Calculate accuracy percentage based on correct information vs ideal answer
-2. If 80%+ correct content → Score 8-10 (9-10 for excellent presentation)
-3. If 60-79% correct → Score 7-8
-4. If 40-59% correct → Score 5-6
-5. If 20-39% correct → Score 3-4
-6. If <20% correct or nonsensical → Score 0-2
+**Response Time:** {request.response_time} seconds
 
-Provide specific feedback on:
-- What was accurate and well-explained
-- What key points were missed
-- How to improve for next time
-- Communication quality
+**Your Task:**
+1.  Read the ideal answer to understand the main principle.
+2.  Read the user's answer to see if they captured that principle.
+3.  Use the lenient scoring guide to assign a score from 0-10.
+4.  Write encouraging, high-level feedback.
+5.  Return only the JSON response as specified in the system prompt.
+"""
 
-Return only the JSON response."""
-    
     try:
         response = await call_groq_llm(prompt, system_prompt, max_tokens=1500)
-        
+
         # Parse LLM response as JSON
         analysis_data = parse_json_from_llm_response(response)
         analysis_data["response_time"] = request.response_time
-        
+
         print(f"Comparison complete. Score: {analysis_data.get('score', 'N/A')}")
         return CompareResponse(**analysis_data)
-    
+
     except Exception as e:
         print(f"Comparison error: {str(e)}")
         # Fallback analysis
         return CompareResponse(
             score=5,
-            coverage="50%",
-            key_points_missed=["Analysis in progress"],
-            feedback="The AI is processing your response. Your answer shows understanding but could be more detailed.",
-            strengths=["Clear communication", "Good effort"],
-            improvements=["Add more specific details", "Include concrete examples"],
-            confidence_level=60,
+            coverage="Fair",
+            key_points_missed=["AI analysis is pending, please try again."],
+            feedback="Could not analyze the answer at this time. Please try submitting again.",
+            strengths=["Good effort"],
+            improvements=["Ensure you cover the main topic of the question."],
+            confidence_level=50,
             response_time=request.response_time
         )
-
+    
 @app.post("/train/generate-questions-llm", response_model=GenerateQuestionsResponse)
 async def generate_questions_llm(request: GenerateQuestionsRequest):
     """Generate EASY and MEDIUM questions using Groq LLM based on documents and persona"""
@@ -2070,94 +2066,73 @@ Return only the JSON response with the questions array."""
 
 @app.post("/train/ask", response_model=IdealAnswerResponse)
 async def ask_question(request: AskRequestTrain):
-    """Get ideal answer for a question using available documents - CONDENSED BULLET POINTS FORMAT"""
+    """Get a concise, to-the-point ideal answer for a question using available documents."""
     print(f"Getting ideal answer for: {request.question[:50]}...")
-    
-    # Find relevant content from all documents
+
+    # --- FIX 1: Ensure answer has sufficient info ---
+    # Gather context from ALL uploaded documents to maximize the chance of finding the answer.
     relevant_content = ""
-    sources = []
-    
+    all_sources = []
+    if not document_content:
+        raise HTTPException(status_code=404, detail="No documents have been uploaded for context.")
+
     for filename, content in document_content.items():
-        # Simple relevance check
-        if any(word.lower() in content.lower() for word in request.question.split()):
-            relevant_content += f"\n\n=== {filename} ===\n{content[:1500]}"
-            sources.append(Source(filename=filename))
-    
-    # UPDATED SYSTEM PROMPT FOR CONDENSED BULLET POINTS
-    system_prompt = """You are a knowledgeable sales assistant. Provide concise, well-structured answers in bullet point format based on the available documents.
+        relevant_content += f"\n\n--- Start of content from {filename} ---\n{content}\n--- End of content from {filename} ---"
+        all_sources.append(Source(filename=filename))
 
-RESPONSE FORMAT REQUIREMENTS:
-- Use clear bullet points (•) for main ideas
-- Keep each bullet point concise (1-2 sentences max)
-- Organize information logically
-- Focus on key facts and actionable insights
-- Avoid lengthy paragraphs
-- Use sub-bullets for supporting details when needed
-- Maximum 5-7 main bullet points per answer
+    # --- FIX 2 & 4: Make answers short and to-the-point ---
+    # New system prompt demanding brevity and directness.
+    system_prompt = """
+You are a factual answering engine. Your primary goal is to answer the user's question directly and concisely based on the provided text.
 
-EXAMPLE FORMAT:
-• Main benefit: [brief description]
-• Key feature: [concise explanation]
-• Implementation: [short timeline/process]
-• Cost consideration: [brief details]
-• Next steps: [actionable items]"""
-    
-    # UPDATED PROMPT FOR CONDENSED FORMAT
-    prompt = f"""Question: {request.question}
+**CRITICAL RULES:**
+1.  **Be Extremely Brief:** Provide only the direct answer. Do not add background information, explanations, examples, or any extra details.
+2.  **Factual Answers Only:** If the question is "What does X stand for?", your entire response should be the full name, e.g., "Amazon Web Services".
+3.  **No Hallucination:** If the answer is NOT present in the provided context, you MUST respond with only one sentence: "The answer to this question is not available in the provided documents."
+4.  **No Conversational Fillers:** Do not use phrases like "The answer is...", "Based on the context...", or "Here is the information...". Just state the answer.
+"""
 
-Available context:
+    # New user prompt reinforcing the rules.
+    prompt = f"""CONTEXT:
 {relevant_content}
 
-Provide a detailed but CONDENSED answer in bullet point format based on the available information.
+QUESTION:
+{request.question}
 
-Requirements:
-1. Structure your response using clear bullet points (•)
-2. Keep each point concise and focused
-3. Cover the most important aspects of the question
-4. Use 5-7 main bullet points maximum
-5. Include specific details from the documents
-6. Make it actionable for sales conversations
+Based *only* on the context above, provide a direct and concise answer to the question. Follow all rules from the system prompt exactly.
+"""
 
-Format your response with bullet points, not paragraphs."""
-    
     try:
-        response = await call_groq_llm(prompt, system_prompt, max_tokens=1500)  
-        
-        # Generate follow-up questions
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=200) # Reduced max_tokens for brevity
+
+        # Generate follow-up questions (can be simplified or removed if not needed)
         follow_ups = []
         sales_followups = []
-        
+
         if request.include_followups:
             follow_ups = [
-                "What are the implementation timelines?",
-                "How does this integrate with existing systems?",
-                "What are the key success metrics?"
+                "Is there a more detailed feature breakdown available?",
+                "What are the integration prerequisites?",
             ]
-        
+
         if request.include_sales_questions:
             sales_followups = [
-                "What's your decision-making timeline?",
-                "Who else would be involved in this decision?",
-                "What's your budget range for this solution?"
+                "Does this align with your current needs?",
+                "What is the primary problem this would solve for you?",
             ]
-        
+
         print("Condensed ideal answer generated successfully")
-        
+
         return IdealAnswerResponse(
-            answer=response,
-            sources=sources,
+            answer=response.strip(),
+            sources=all_sources,
             follow_up_questions=follow_ups,
             sales_followups=sales_followups
         )
-    
+
     except Exception as e:
         print(f"Ask question error: {str(e)}")
-        return IdealAnswerResponse(
-            answer="• I apologize, but I'm having trouble generating an ideal answer right now\n• Please try again\n• The system will provide a structured response momentarily",
-            sources=sources,
-            follow_up_questions=[],
-            sales_followups=[]
-        )
+        raise HTTPException(status_code=500, detail=f"Error generating ideal answer: {str(e)}")
     
 # --- Sentiment Analysis --- #
 
