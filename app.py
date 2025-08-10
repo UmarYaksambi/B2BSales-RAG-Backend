@@ -304,14 +304,9 @@ async def lifespan(app: FastAPI):
     try:
         load_settings_from_gcs()
         initialize_embedding_model()
-        initialize_model()
-
-        if not os.path.exists(QUESTIONS_FILE):
-            with open(QUESTIONS_FILE, "w") as f:
-                json.dump({"questions": []}, f)
         
-        if not load_vector_db_from_gcs():
-            initialize_index()
+
+        
         logger.info("API Lifespan: Startup complete. Ready to serve requests.")
         yield
     except Exception as e:
@@ -3484,7 +3479,6 @@ CONTEXT & RULES
 - only answer questions related to AWS and AI in general
 - Ignore filler, small talk, and irrelevant chit-chat.
 - Questions may be *explicit* or *implicit*. For implicit questions, infer and produce the concrete question the client likely wants answered.
-- Be *conservative* about company-specific KoreAI questions: return true only if the information is likely to be present in the knowledge base.
 - If content is ambiguous and unlikely to produce a KB-retrievable answer, return "is_question": false.
 - You will be given the previously detected questions as well, make sure you don't detect the identical question again.
 - In case of identical question, return "is_question": false.
@@ -3502,7 +3496,7 @@ explanation: The client is not asking a question.
 ## Example 3
 client: How's the weather in Tokyo?
 your response: is_question: False, question: None
-explanation: The client is asking a question but it is not relevant to sales or product or about the company(KoreAI).
+explanation: The client is asking a question but it is not relevant to sales or product or about the company(AWS).
 
 ## Example 4
 client: I have seen other companies using the AWS. But I am a little skeptical about the privacy of the data.
@@ -3512,7 +3506,7 @@ explanation: The client is implicitly asking about the privacy policy of the AWS
 ## Example 5
 client: I have joined the meeting late. Tell me about Amazon Transcribe
 your response: is_question: True, question: What is Amazon Transcribe?
-explanation: The client is asking about Amazon Transcribe which might be associated with a product offered by koreai.
+explanation: The client is asking about Amazon Transcribe which might be associated with a product offered by AWS.
 """
 
 # Request model
@@ -3555,6 +3549,10 @@ async def detect_question(request: QuestionRequest):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+
+
+
 
 
 
