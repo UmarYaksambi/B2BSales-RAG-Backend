@@ -314,8 +314,8 @@ async def lifespan(app: FastAPI):
         initialize_model()
 
         if not os.path.exists(QUESTIONS_FILE):
-        with open(QUESTIONS_FILE, "w") as f:
-            json.dump({"questions": []}, f)
+            with open(QUESTIONS_FILE, "w") as f:
+                json.dump({"questions": []}, f)
         
         if not load_vector_db_from_gcs():
             initialize_index()
@@ -3275,7 +3275,7 @@ async def stream_rag_response(request: QueryRequest):
 
 # --- Ask Beyond Documents --- #
 
-OPENAI_CHAT_MODEL = "gpt-4o"
+OPENAI_CHAT_MODEL = "gpt-4o-search-preview"
 
 class AskResponse(BaseModel):
     answer: str
@@ -3345,7 +3345,6 @@ Your goal is to provide the most accurate, up-to-date, and comprehensive answer 
                 {"role": "system", "content": final_system_prompt},
                 {"role": "user", "content": question}
             ],
-            tools=[{"type": "web_search_preview"}]
         )
         answer = completion.choices[0].message.content
         if not answer:

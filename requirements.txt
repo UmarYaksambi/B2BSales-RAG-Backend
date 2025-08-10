@@ -32,3 +32,4 @@ PyPDF2
 pydub
 noisereduce
 scipy
+python-multipart
