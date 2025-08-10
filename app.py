@@ -294,14 +294,7 @@ def load_settings_from_gcs():
     except Exception as e:
         logger.error(f"Failed to load settings from GCS. Using default settings. Error: {e}", exc_info=True)
 
-MODEL = None
-QUESTIONS_FILE = "previous_questions.json"
-def initialize_model():
-    """Initialize the model once at startup"""
-    global MODEL
-    if MODEL is None:
-        MODEL = ChatGroq(model="llama-3.3-70b-versatile")
-    return MODEL
+
 
 # --- Lifespan Management ---
 @asynccontextmanager
@@ -1816,7 +1809,7 @@ Return ONLY a valid JSON object with the following keys:
 }
 """
 
-    prompt = f"""Please act as a lenient sales coach and evaluate the user's answer against the ideal answer.
+    prompt = f'''Please act as a lenient sales coach and evaluate the user's answer against the ideal answer.
 
 **Original Question:** "{request.original_question}"
 
@@ -1834,7 +1827,7 @@ Return ONLY a valid JSON object with the following keys:
 3.  Use the lenient scoring guide to assign a score from 0-10.
 4.  Write encouraging, high-level feedback.
 5.  Return only the JSON response as specified in the system prompt.
-"""
+'''
 
     try:
         response = await call_groq_llm(prompt, system_prompt, max_tokens=1500)
@@ -3470,46 +3463,31 @@ async def clear_hotmic_transcript(meeting_id: str):
 
 
 
-
-
 # Utterance detection
-
-
-from langchain_groq import ChatGroq
-from pydantic import BaseModel, Field
-from typing import List, Optional
 from langchain_core.messages import SystemMessage, HumanMessage
 
-# Request/Response models
-class QuestionRequest(BaseModel):
-    message: str = Field(..., description="Client's message to analyze")
-
-class QuestionResponse(BaseModel):
-    question: Optional[str] = Field(description="Detected question if any")
-    is_question: bool = Field(description="True if a question is detected")
-    explanation: str = Field(description="Explanation of the response")
-
-
+# Your full system prompt exactly as given
 SYS_PROMPT = """
-You are a professional question detector for client-sales meetings. You will be given *only* the client's utterance(s) and must decide whether the client is asking a relevant question that should trigger a RAG (knowledge-base) lookup.
+You are a professional question detector for client-sales meetings. You will be given only the client's utterance(s) and must decide whether the client is asking a relevant question that should trigger a RAG (knowledge-base) lookup.
 
 OUTPUT REQUIREMENTS (ABSOLUTE)
-- **Return ONLY one valid JSON object** with exactly three keys:
-  1. "is_question" — boolean (`true` or `false`, NOT quoted).
-  2. "question" — string containing the detected/rephrased question if `"is_question": true`, otherwise `null`.
-  3. "explanation" — concise string (1-2 sentences) explaining why you returned `true` or `false`.
-- **Do NOT** quote boolean values. Use `true`/`false` (unquoted). Use `null` (not `"null"`) when no question.
+- *Return ONLY one valid JSON object* with exactly three keys:
+  1. "is_question" — boolean (true or false, NOT quoted).
+  2. "question" — string containing the detected/rephrased question if "is_question": true, otherwise null.
+  3. "explanation" — concise string (1-2 sentences) explaining why you returned true or false.
+- *Do NOT* quote boolean values. Use true/false (unquoted). Use null (not "null") when no question.
 - If returning a question, rephrase it into a short, neutral, search-ready sentence that the RAG agent can use directly (one sentence, no leading/trailing whitespace).
 
 CONTEXT & RULES
-- Meeting context: a client speaking with a KoreAI sales representative. You will only see the client's side.
-- Focus on intents relevant to **sales/product/company** (examples: pricing, features, integrations, deployment, support, compliance, privacy, roadmap, licensing, on-prem/cloud, upgrade paths, company-specific info about KoreAI).
+- Meeting context: a client speaking with a sales representative of Amazon Web services(AWS). You will only see the client's side.
+- Focus on intents relevant to *sales/product/company* (examples: pricing, features, integrations, deployment, support, compliance, privacy, roadmap, licensing, on-prem/cloud, upgrade paths).
+- only answer questions related to AWS and AI in general
 - Ignore filler, small talk, and irrelevant chit-chat.
-- Questions may be **explicit** or **implicit**. For implicit questions, infer and produce the concrete question the client likely wants answered.
-- Be **conservative** about company-specific KoreAI questions: return `true` only if the information is likely to be present in the knowledge base.
-- If content is ambiguous and unlikely to produce a KB-retrievable answer, return `"is_question": false`.
+- Questions may be *explicit* or *implicit*. For implicit questions, infer and produce the concrete question the client likely wants answered.
+- Be *conservative* about company-specific KoreAI questions: return true only if the information is likely to be present in the knowledge base.
+- If content is ambiguous and unlikely to produce a KB-retrievable answer, return "is_question": false.
 - You will be given the previously detected questions as well, make sure you don't detect the identical question again.
-- In case of identical question, return `"is_question": false`.
+- In case of identical question, return "is_question": false.
 
 ## Example 1
 client: I am interested in HR bot. Please tell me the price of the product?
@@ -3527,9 +3505,9 @@ your response: is_question: False, question: None
 explanation: The client is asking a question but it is not relevant to sales or product or about the company(KoreAI).
 
 ## Example 4
-client: I have seen other companies using the healthassist. But I am a little skeptical about the privacy of the data.
-your response: is_question: True, question: What is the privacy policy of the healthassist?
-explanation: The client is implicitly asking about the privacy policy of the healthassist which is relevant to the sales.
+client: I have seen other companies using the AWS. But I am a little skeptical about the privacy of the data.
+your response: is_question: True, question: What is the privacy policy of the AWS?
+explanation: The client is implicitly asking about the privacy policy of the AWS which is relevant to the sales.
 
 ## Example 5
 client: I have joined the meeting late. Tell me about Amazon Transcribe
@@ -3537,103 +3515,48 @@ your response: is_question: True, question: What is Amazon Transcribe?
 explanation: The client is asking about Amazon Transcribe which might be associated with a product offered by koreai.
 """
 
-def initialize_model():
-    """Initialize the model once at startup"""
-    global MODEL
-    if MODEL is None:
-        MODEL = ChatGroq(model="llama-3.3-70b-versatile")
-    return MODEL
+# Request model
+class QuestionRequest(BaseModel):
+    message: str
 
-def load_previous_questions() -> List[str]:
-    """Load previous questions from file"""
-    try:
-        if os.path.exists(QUESTIONS_FILE):
-            with open(QUESTIONS_FILE, "r") as f:
-                data = json.load(f)
-                return data.get("questions", [])[-3:]  # Get last 3 questions
-        return []
-    except Exception:
-        return []
+# Internal structured model (matches system prompt’s required JSON format)
+class FullModelResponse(BaseModel):
+    is_question: bool
+    question: str | None
+    explanation: str
 
-def save_question(question: str) -> None:
-    """Save new question to file"""
-    try:
-        previous_questions = load_previous_questions()
-        previous_questions.append(question)
-        
-        # Keep only last 10 questions to prevent file from growing too large
-        if len(previous_questions) > 10:
-            previous_questions = previous_questions[-10:]
-            
-        with open(QUESTIONS_FILE, "w") as f:
-            json.dump({"questions": previous_questions}, f)
-    except Exception as e:
-        # Log error but don't fail the request
-        print(f"Warning: Could not save question to file: {e}")
+# Public API output model
+class QuestionOnlyResponse(BaseModel):
+    question: str | None
 
+# Model initializer
+def get_model():
+    if not GROQ_API_KEY:
+        raise RuntimeError("GROQ_API_KEY not found in .env")
+    return ChatGroq(model="llama-3.3-70b-versatile", api_key=GROQ_API_KEY)
 
-
-@app.post("/detect-question", response_model=QuestionResponse)
+@app.post("/detect-question", response_model=QuestionOnlyResponse)
 async def detect_question(request: QuestionRequest):
     """
-    Detect if the client's message contains a question relevant to sales/product/company.
-    
-    Returns:
-    - is_question: Boolean indicating if a question was detected
-    - question: The reformulated question (if detected)
-    - explanation: Reasoning behind the decision
+    Detect if the transcript contains a relevant question and return only the question.
     """
     try:
-        # Get model instance
-        model = initialize_model()
-        model_structured = model.with_structured_output(QuestionResponse)
-        
-        # Load previous questions for context
-        previous_questions = load_previous_questions()
-        
-        # Prepare messages
+        model = get_model()
+        structured_model = model.with_structured_output(FullModelResponse)
+
         system_message = SystemMessage(content=SYS_PROMPT)
-        user_content = (
-            f"## Meeting Transcript\n{request.message}\n\n"
-            f"## Previously Detected Questions\n" + 
-            "\n".join(previous_questions)
-        )
-        user_message = HumanMessage(content=user_content)
-        
-        messages = [system_message, user_message]
-        
-        # Get response from model
-        response = model_structured.invoke(messages)
-        
-        # Save question if detected
-        if response.is_question and response.question:
-            save_question(response.question)
-        
-        return response
-        
+        user_message = HumanMessage(content=request.message)
+
+        # Get structured output directly from model
+        result = structured_model.invoke([system_message, user_message])
+
+        # Return only the question field
+        return {"question": result.question}
+
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error processing request: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
 
-
-@app.get("/previous-questions")
-async def get_previous_questions():
-    """Get the list of previously detected questions"""
-    try:
-        questions = load_previous_questions()
-        return {"questions": questions}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error loading previous questions: {str(e)}")
-
-@app.delete("/previous-questions")
-async def clear_previous_questions():
-    """Clear all previously detected questions"""
-    try:
-        with open(QUESTIONS_FILE, "w") as f:
-            json.dump({"questions": []}, f)
-        return {"message": "Previous questions cleared successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error clearing previous questions: {str(e)}")
 
 
 
