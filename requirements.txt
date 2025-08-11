@@ -27,4 +27,3 @@ neo4j
 cohere
 aiofiles
 PyPDF2
-python-multipart
