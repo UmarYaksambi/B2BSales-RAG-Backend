@@ -14,7 +14,7 @@ pytesseract
 python-docx
 openpyxl
 python-pptx
-pinecone-client
+pinecone
 numpy
 tiktoken
 PyMuPDF
@@ -27,3 +27,4 @@ neo4j
 cohere
 aiofiles
 PyPDF2
+python-multipart
