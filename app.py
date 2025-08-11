@@ -660,7 +660,7 @@ async def refresh_index():
         logger.error(f"Refresh failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to refresh index.")
 
-@app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document", tags=["Search AI"])
+@app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document", tags=["Document Management"])
 async def upload_file(file: UploadFile = File(...)):
     try:
         filename = file.filename if file.filename is not None else ""
@@ -773,7 +773,7 @@ async def ask_question(request: AskRequest):
     try:
         query_response = pc_index.query(
             vector=query_embedding[0],  # First (and only) embedding
-            top_k=TOP_K,
+            top_k=6,
             include_metadata=True,
             include_values=False
         )
@@ -782,17 +782,18 @@ async def ask_question(request: AskRequest):
         raise HTTPException(status_code=500, detail="Vector search failed.")
 
     relevant_chunks, sources = [], set()
+    print(len(query_response.matches))
     for match in query_response.matches:
         # Filter by similarity score (0.3 threshold, but Pinecone scores are different from FAISS)
-        if match.score > 0.7:  # Adjust threshold for cosine similarity
+        if match.score > 0:  # Adjust threshold for cosine similarity
             if match.metadata and 'chunk_text' in match.metadata:
                 relevant_chunks.append(match.metadata['chunk_text'])
                 if 'filename' in match.metadata:
                     sources.add(match.metadata['filename'])
 
     clean_answer = "I couldn't find relevant information in the uploaded documents to answer your question."
-    sales_followups_list = []
-    client_followups_list = []
+    sales_followups = []
+    client_followups = []
 
     if relevant_chunks:
         context = "\n\n".join(relevant_chunks)
@@ -846,9 +847,7 @@ Client Follow-up Questions:
         answer_match = re.split(r"(?i)\n\s*sales follow[- ]?up questions[:\-]?\s*\n", raw_response)
         clean_answer = answer_match[0].strip() if answer_match else raw_response.strip()
 
-        # Extract sales follow-ups
-        sales_followups = []
-        client_followups = []
+        
 
         sales_match = re.search(
             r"(?i)sales follow[- ]?up questions[:\-]?\s*(.*?)(?:(?:client follow[- ]?up questions[:\-]?)|$)",
@@ -881,7 +880,7 @@ Client Follow-up Questions:
         }
         for fname in sources
         ],
-        client_followups=client_followups,
+        client_followups=client_followups ,
         sales_followups=sales_followups
     )
 
@@ -936,7 +935,7 @@ async def get_questions(request: GetQuestionsRequest):
         raise HTTPException(status_code=500, detail="Failed to generate questions from transcript.")
 
 
-@app.get("/documents", summary="List all indexed documents and metadata")
+@app.get("/documents", summary="List all indexed documents and metadata", tags=["Document Management"])
 async def list_documents():
     if pc_index is None:
         raise HTTPException(status_code=500, detail="Pinecone index not initialized.")
@@ -3278,12 +3277,12 @@ async def get_buying_signals_only(platform: str, meeting_id: str):
 # --- Graph RAG --- #
 
 # API Keys
-COHERE_API_KEY=os.getenv("COHERE_API_KEY")
+COHERE_API_KEY="Irw89AunBE04841KAEnLp3TJH1Ubyrk72Uhe5qZY"
 
 # Neo4j Database
-NEO4J_URI=os.getenv("NEO4J_URI")
-NEO4J_USER=os.getenv("NEO4J_USER")
-NEO4J_PASSWORD=os.getenv("NEO4J_PASSWORD")
+NEO4J_URI="neo4j+s://e2885109.databases.neo4j.io"
+NEO4J_USER="neo4j"
+NEO4J_PASSWORD="aeGjnEVaBsRR3v78ZaWsvNFNjjoCqaEr8RO40o7XiWs"
 
 from langchain_groq import ChatGroq
 from langchain_openai import OpenAIEmbeddings
