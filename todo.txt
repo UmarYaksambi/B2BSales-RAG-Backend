@@ -17,4 +17,4 @@ Authentication
 
  Process Files in Batches
  Upload in background
- Migrate vectorbd to pinecone
+ Migrate vectorbd to pinecone-done
