@@ -1,12 +1,3 @@
-# --- For testing --- #
-from dotenv import load_dotenv
-import os
-import sys
-
-load_dotenv()
-GOOGLE_APPLICATION_CREDENTIALS = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
-# --- Yep! Delete later --- #
-
 import os
 import sys
 import asyncio
