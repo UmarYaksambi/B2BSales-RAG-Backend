@@ -1,3 +1,12 @@
+# --- For testing --- #
+from dotenv import load_dotenv
+import os
+import sys
+
+load_dotenv()
+GOOGLE_APPLICATION_CREDENTIALS = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+# --- Yep! Delete later --- #
+
 import os
 import sys
 import asyncio
@@ -294,7 +303,14 @@ def load_settings_from_gcs():
     except Exception as e:
         logger.error(f"Failed to load settings from GCS. Using default settings. Error: {e}", exc_info=True)
 
-
+MODEL = None
+QUESTIONS_FILE = "previous_questions.json"
+def initialize_model():
+    """Initialize the model once at startup"""
+    global MODEL
+    if MODEL is None:
+        MODEL = ChatGroq(model="llama-3.3-70b-versatile")
+    return MODEL
 
 # --- Lifespan Management ---
 @asynccontextmanager
@@ -304,9 +320,14 @@ async def lifespan(app: FastAPI):
     try:
         load_settings_from_gcs()
         initialize_embedding_model()
-        
+        initialize_model()
 
+        if not os.path.exists(QUESTIONS_FILE):
+            with open(QUESTIONS_FILE, "w") as f:
+                json.dump({"questions": []}, f)
         
+        if not load_vector_db_from_gcs():
+            initialize_index()
         logger.info("API Lifespan: Startup complete. Ready to serve requests.")
         yield
     except Exception as e:
@@ -3154,6 +3175,7 @@ NEO4J_PASSWORD="aeGjnEVaBsRR3v78ZaWsvNFNjjoCqaEr8RO40o7XiWs"
 from langchain_groq import ChatGroq
 from langchain_openai import OpenAIEmbeddings
 from langchain.schema import HumanMessage
+from langchain_core.messages import SystemMessage, HumanMessage
 from neo4j import GraphDatabase
 import cohere
 
@@ -3479,6 +3501,7 @@ CONTEXT & RULES
 - only answer questions related to AWS and AI in general
 - Ignore filler, small talk, and irrelevant chit-chat.
 - Questions may be *explicit* or *implicit*. For implicit questions, infer and produce the concrete question the client likely wants answered.
+- Be *conservative* about company-specific KoreAI questions: return true only if the information is likely to be present in the knowledge base.
 - If content is ambiguous and unlikely to produce a KB-retrievable answer, return "is_question": false.
 - You will be given the previously detected questions as well, make sure you don't detect the identical question again.
 - In case of identical question, return "is_question": false.
@@ -3496,7 +3519,7 @@ explanation: The client is not asking a question.
 ## Example 3
 client: How's the weather in Tokyo?
 your response: is_question: False, question: None
-explanation: The client is asking a question but it is not relevant to sales or product or about the company(AWS).
+explanation: The client is asking a question but it is not relevant to sales or product or about the company(KoreAI).
 
 ## Example 4
 client: I have seen other companies using the AWS. But I am a little skeptical about the privacy of the data.
@@ -3506,7 +3529,7 @@ explanation: The client is implicitly asking about the privacy policy of the AWS
 ## Example 5
 client: I have joined the meeting late. Tell me about Amazon Transcribe
 your response: is_question: True, question: What is Amazon Transcribe?
-explanation: The client is asking about Amazon Transcribe which might be associated with a product offered by AWS.
+explanation: The client is asking about Amazon Transcribe which might be associated with a product offered by koreai.
 """
 
 # Request model
@@ -3549,12 +3572,62 @@ async def detect_question(request: QuestionRequest):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+    
+# --- Okay ---#
 
+# System prompt with explicit JSON block requirement
+SYS_PROMPT = """
+You are a professional question detector for client-sales meetings. 
+You will be given only the client's utterance(s) and must decide whether the client is asking a relevant question 
+that should trigger a RAG (knowledge-base) lookup.
 
+OUTPUT REQUIREMENTS (ABSOLUTE)
+- You must return ONLY a valid JSON object, nothing else — no markdown, no code fences, no commentary.
+- The answer must contain exactly:
+  1. "is_question" — boolean (true or false, NOT quoted)
+  2. "question" — string containing the detected/rephrased question if "is_question": true, otherwise null
+  3. "explanation" — concise string (1-2 sentences) explaining why you returned true or false
+- Use null (not "null") when no question.
 
+CONTEXT & RULES
+- Meeting context: a client speaking with a sales representative of Amazon Web Services (AWS).
+- Only detect questions related to AWS and AI in general.
+- Ignore small talk, lunch discussions, or anything non-technical.
+- Implicit questions should be rephrased to a short, search-ready question.
+- Do not detect the same question twice if already seen.
+"""
 
+# Request model
+class QuestionRequest(BaseModel):
+    message: str
 
+@app.post("/detect-question-new")
+async def detect_question_new(request: QuestionRequest):
+    try:
+        if not GROQ_API_KEY:
+            raise RuntimeError("GROQ_API_KEY not found in .env")
 
+        model = ChatGroq(model="llama-3.3-70b-versatile", api_key=GROQ_API_KEY)
 
+        system_message = SystemMessage(content=SYS_PROMPT)
+        user_message = HumanMessage(content=request.message)
 
+        result = model.invoke([system_message, user_message])
+        raw_output = result.content.strip()
 
+        # Extract JSON from output (in case model adds extra text)
+        json_match = re.search(r"\{.*\}", raw_output, re.DOTALL)
+        if not json_match:
+            raise HTTPException(status_code=500, detail="No valid JSON object found in model output")
+
+        json_str = json_match.group(0)
+
+        try:
+            parsed = json.loads(json_str)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=500, detail="Model output was not valid JSON")
+
+        return parsed
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
