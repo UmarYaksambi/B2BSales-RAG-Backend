@@ -49,7 +49,8 @@ import base64
 from pydub import AudioSegment
 import noisereduce as nr
 from scipy.io import wavfile
-
+from dotenv import load_dotenv
+load_dotenv()
 # --- Logging Setup ---
 # Configure logging to be more verbose, especially for startup.
 logging.basicConfig(
@@ -2336,6 +2337,11 @@ BUYING_SIGNAL_PATTERNS = {
 }
 
 # 🆕 IMPROVED: MEDPIC Detection Patterns
+
+# 🆕 LLM-based MEDPIC Detection Configuration
+MEDPIC_CONTEXT_CACHE = {}  # Cache recent analyses
+MEDPIC_LAST_ANALYSIS = {}  # Track last analysis time per meeting
+
 MEDPIC_PATTERNS = {
     "metrics": {
         "question_patterns": [
@@ -2941,87 +2947,129 @@ class SentimentAnalyzer:
         # Sort by speaking percentage (highest first)
         return sorted(engagement_scores, key=lambda x: x.speaking_percentage, reverse=True)
 
-    def _detect_medpic_qna(self, segments: List[TranscriptSegment], category: str) -> Optional[MedpicQnA]:
-        """🆕 NEW: Detect proper Q&A for MEDPIC categories"""
-        patterns = MEDPIC_PATTERNS.get(category, {})
-        question_patterns = patterns.get("question_patterns", [])
-        answer_patterns = patterns.get("answer_patterns", [])
-        
-        # Look for question-answer pairs
-        for i, segment in enumerate(segments):
-            if segment.speaker and 'spiked' in segment.speaker.lower():
-                continue
-                
-            text = segment.text.lower()
+    async def _analyze_medpic_with_llm(self, segments: List[TranscriptSegment], meeting_id: str) -> Dict[str, Any]:
+        """Use LLM to analyze MEDPIC progress from conversation context"""
+        try:
+            # Build conversation context (last 15 meaningful segments)
+            meaningful_segments = [
+                s for s in segments[-15:] 
+                if s.speaker and 'spiked' not in s.speaker.lower() and len(s.text.strip()) > 10
+            ]
             
-            # Check if this segment contains a question
-            question_found = False
-            for q_pattern in question_patterns:
-                if re.search(q_pattern, text, re.IGNORECASE):
-                    question_found = True
-                    break
+            if not meaningful_segments:
+                return {"medpic_results": {}, "qna_data": {}}
             
-            if question_found:
-                # Look for an answer in the next few segments
-                for j in range(i + 1, min(i + 5, len(segments))):  # Check next 4 segments
-                    answer_segment = segments[j]
-                    if answer_segment.speaker and 'spiked' in answer_segment.speaker.lower():
-                        continue
-                    
-                    # Skip if same speaker (continuing question)
-                    if answer_segment.speaker == segment.speaker:
-                        continue
-                    
-                    answer_text = answer_segment.text.lower()
-                    
-                    # Check if this contains an answer
-                    for a_pattern in answer_patterns:
-                        if re.search(a_pattern, answer_text, re.IGNORECASE):
-                            # Found a proper Q&A pair!
-                            return MedpicQnA(
-                                question=segment.text[:200] + "..." if len(segment.text) > 200 else segment.text,
-                                answer=answer_segment.text[:200] + "..." if len(answer_segment.text) > 200 else answer_segment.text,
-                                timestamp=segment.absolute_start_time,
-                                speakers=[segment.speaker or "Unknown", answer_segment.speaker or "Unknown"]
-                            )
-        
-        return None
+            # Create conversation context
+            conversation = "\n".join([
+                f"{s.speaker}: {s.text}" 
+                for s in meaningful_segments
+            ])
+            
+            # Check cache first (avoid re-analyzing same content)
+            conversation_hash = hash(conversation)
+            if (meeting_id in MEDPIC_CONTEXT_CACHE and 
+                MEDPIC_CONTEXT_CACHE[meeting_id]["hash"] == conversation_hash):
+                logger.info(f"Using cached MEDPIC analysis for {meeting_id}")
+                return MEDPIC_CONTEXT_CACHE[meeting_id]["results"]
+            
+            # LLM Prompt for MEDPIC Analysis
+            system_prompt = """You are a sales conversation analyst. Analyze this conversation for MEDPIC qualification framework progress.
 
-    # 🆕 MODIFIED: MEDPIC Progress Analysis
-    def analyze_medpic_progress(self, segments: List[TranscriptSegment]) -> MedpicProgress:
-        """🔧 FIXED: Analyze MEDPIC coverage based on proper Q&A pairs"""
+    MEDPIC Categories:
+    - METRICS: Discussion of measurable outcomes, ROI, KPIs, success metrics, cost savings, revenue impact
+    - ECONOMIC_BUYER: Identification of budget authority, decision maker, person who approves spending
+    - DECISION_CRITERIA: Requirements, must-haves, evaluation criteria, technical specifications
+    - DECISION_PROCESS: Timeline, approval steps, evaluation process, next steps, implementation phases
+    - IDENTIFY_PAIN: Current problems, pain points, challenges, inefficiencies, what's not working
+    - CHAMPION: Internal advocate, supporter, someone excited about the solution
+
+    For each category, determine:
+    1. If there was meaningful discussion (true/false)
+    2. If there was a question-answer pair, extract the key question and answer
+
+    Return ONLY this JSON format:
+    {
+    "metrics": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
+    "economic_buyer": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
+    "decision_criteria": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
+    "decision_process": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
+    "identify_pain": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
+    "champion": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"}
+    }"""
+
+            prompt = f"Analyze this sales conversation for MEDPIC progress:\n\n{conversation}"
+            
+            # Use your existing Groq LLM call
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt}
+            ]
+            
+            raw_response = await query_groq(messages)
+            
+            # Parse LLM response
+            try:
+                # Extract JSON from response
+                json_match = re.search(r'\{.*\}', raw_response, re.DOTALL)
+                if json_match:
+                    llm_results = json.loads(json_match.group())
+                else:
+                    raise ValueError("No JSON found in LLM response")
+                
+                # Cache the results
+                MEDPIC_CONTEXT_CACHE[meeting_id] = {
+                    "hash": conversation_hash,
+                    "results": {"medpic_results": llm_results, "qna_data": llm_results},
+                    "timestamp": datetime.now().isoformat()
+                }
+                
+                logger.info(f"LLM MEDPIC analysis completed for {meeting_id}")
+                return {"medpic_results": llm_results, "qna_data": llm_results}
+                
+            except (json.JSONDecodeError, ValueError) as e:
+                logger.error(f"Failed to parse LLM MEDPIC response: {e}")
+                return {"medpic_results": {}, "qna_data": {}}
+                
+        except Exception as e:
+            logger.error(f"LLM MEDPIC analysis error: {e}")
+            return {"medpic_results": {}, "qna_data": {}}
+
+    async def analyze_medpic_progress(self, segments: List[TranscriptSegment], meeting_id: str = "unknown") -> MedpicProgress:
+        """🆕 NEW: LLM-based MEDPIC analysis"""
         if not segments:
             return MedpicProgress(
-                metrics=False,
-                economic_buyer=False,
-                decision_criteria=False,
-                decision_process=False,
-                identify_pain=False,
-                champion=False
+                metrics=False, economic_buyer=False, decision_criteria=False,
+                decision_process=False, identify_pain=False, champion=False
             )
         
-        # Detect Q&A for each MEDPIC category
-        medpic_data = {}
+        # Use LLM for analysis
+        llm_results = await self._analyze_medpic_with_llm(segments, meeting_id)
+        medpic_data = llm_results.get("medpic_results", {})
+        qna_data = llm_results.get("qna_data", {})
         
-        for category in ["metrics", "economic_buyer", "decision_criteria", "decision_process", "identify_pain", "champion"]:
-            qna = self._detect_medpic_qna(segments, category)
-            medpic_data[category] = qna is not None
-            medpic_data[f"{category}_qna"] = qna
-        
-        return MedpicProgress(
-            metrics=medpic_data["metrics"],
-            economic_buyer=medpic_data["economic_buyer"],
-            decision_criteria=medpic_data["decision_criteria"],
-            decision_process=medpic_data["decision_process"],
-            identify_pain=medpic_data["identify_pain"],
-            champion=medpic_data["champion"],
-            metrics_qna=medpic_data["metrics_qna"],
-            economic_buyer_qna=medpic_data["economic_buyer_qna"],
-            decision_criteria_qna=medpic_data["decision_criteria_qna"],
-            decision_process_qna=medpic_data["decision_process_qna"],
-            identify_pain_qna=medpic_data["identify_pain_qna"],
-            champion_qna=medpic_data["champion_qna"]
+        # Build MedpicProgress response
+        progress = MedpicProgress(
+            metrics=medpic_data.get("metrics", {}).get("discussed", False),
+            economic_buyer=medpic_data.get("economic_buyer", {}).get("discussed", False),
+            decision_criteria=medpic_data.get("decision_criteria", {}).get("discussed", False),
+            decision_process=medpic_data.get("decision_process", {}).get("discussed", False),
+            identify_pain=medpic_data.get("identify_pain", {}).get("discussed", False),
+            champion=medpic_data.get("champion", {}).get("discussed", False)
         )
+        
+        # Add Q&A data if available
+        for category in ["metrics", "economic_buyer", "decision_criteria", "decision_process", "identify_pain", "champion"]:
+            category_data = qna_data.get(category, {})
+            if category_data.get("question") and category_data.get("answer"):
+                qna = MedpicQnA(
+                    question=category_data["question"][:200],
+                    answer=category_data["answer"][:200], 
+                    timestamp=segments[-1].absolute_start_time if segments else "",
+                    speakers=["Client", "Sales Rep"]
+                )
+                setattr(progress, f"{category}_qna", qna)
+        
+        return progress
 
 
 # Initialize analyzer
@@ -3071,7 +3119,7 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
         participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
         conversation_health = analyzer.analyze_conversation_health(transcript_data.segments, participant_cards)
         engagement_scores = analyzer.analyze_engagement_scores(transcript_data.segments)
-        medpic_progress = analyzer.analyze_medpic_progress(transcript_data.segments)
+        medpic_progress = await analyzer.analyze_medpic_progress(transcript_data.segments, meeting_id)
         
         logger.info(f"Analysis complete: {len(critical_alerts)} alerts, {buying_signals['signal_count']} signals, {len(participant_cards)} participants")
         
@@ -3126,7 +3174,7 @@ async def get_engagement_scores_only(platform: str, meeting_id: str):
 async def get_medpic_progress_only(platform: str, meeting_id: str):
     """Get only MEDPIC progress"""
     transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
-    medpic = analyzer.analyze_medpic_progress(transcript_data.segments)
+    medpic = await analyzer.analyze_medpic_progress(transcript_data.segments, meeting_id)
     return {"medpic_progress": medpic}
 
 @app.post("/sentiment/alerts/{alert_id}/acknowledge", tags=["Sentiment Analysis"])
@@ -3598,7 +3646,7 @@ async def detect_question_new(request: QuestionRequest):
         if not GROQ_API_KEY:
             raise RuntimeError("GROQ_API_KEY not found in .env")
 
-        model = ChatGroq(model="llama-3.3-70b-versatile", api_key=GROQ_API_KEY)
+        model = ChatGroq(model="llama-3.1-8b-instant", api_key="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")
 
         system_message = SystemMessage(content=SYS_PROMPT)
         user_message = HumanMessage(content=request.message)
