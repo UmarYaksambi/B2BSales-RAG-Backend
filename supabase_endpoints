@@ -1,0 +1,1492 @@
+import os
+import sys
+import asyncio
+import logging
+from pathlib import Path
+from typing import List, Optional, Any, Dict, Tuple
+from contextlib import asynccontextmanager
+import json
+from datetime import datetime, timedelta
+import traceback
+import io
+import tempfile
+import re
+import difflib
+from urllib.parse import quote, urlparse
+from PIL import Image
+from pdf2image import convert_from_path
+import pytesseract
+import docx
+import openpyxl
+from pptx import Presentation
+import numpy as np
+import tiktoken
+import fitz  # PyMuPDF
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Body, Form
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field, HttpUrl
+import httpx
+from google.cloud import storage
+from google.api_core.exceptions import GoogleAPIError, NotFound
+import jsonlines
+from trafilatura import extract
+from trafilatura.settings import use_config
+from bs4 import BeautifulSoup
+from uuid import uuid4
+import uuid
+import aiofiles
+from enum import Enum
+from io import BytesIO
+import PyPDF2
+from datetime import datetime, timezone
+from collections import defaultdict, Counter
+import openai
+import base64
+from pydub import AudioSegment
+import noisereduce as nr
+from scipy.io import wavfile
+from dotenv import load_dotenv
+
+# Supabase and Redis imports
+from supabase import create_client, Client
+import asyncpg
+import redis.asyncio as redis
+import hashlib
+
+load_dotenv()
+
+# --- Logging Setup ---
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    stream=sys.stdout
+)
+logger = logging.getLogger(__name__)
+
+# --- Configuration ---
+GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "spikedai-bucket-one")
+GCS_SETTINGS_BLOB_NAME = "config/settings.json"
+GCS_DOCS_PREFIX = "documents/"
+BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
+
+CHUNK_SIZE = 300
+OVERLAP_SIZE = 50
+TOP_K = 6
+GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt"}
+
+# --- API Keys & Configuration ---
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+VEXA_API_BASE_URL = "https://gateway.dev.vexa.ai"
+VEXA_API_KEY = os.getenv("VEXA_API_KEY", "").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+
+# Supabase Configuration
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+
+# Redis Configuration  
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379").strip()
+
+if not GROQ_API_KEY:
+    logger.warning("GROQ_API_KEY environment variable not set. Chat completions will fail.")
+if not OPENAI_API_KEY:
+    logger.warning("OPENAI_API_KEY environment variable not set. Embeddings will fail.")
+if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+    logger.error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set!")
+    
+logger.info(f"GROQ_API_KEY starts with: {GROQ_API_KEY[:6] if GROQ_API_KEY else 'NOT SET'}")
+logger.info(f"OPENAI_API_KEY starts with: {OPENAI_API_KEY[:6] if OPENAI_API_KEY else 'NOT SET'}")
+
+# Global clients
+tokenizer = tiktoken.get_encoding("cl100k_base")
+supabase: Optional[Client] = None
+redis_client: Optional[redis.Redis] = None
+openai_client: Optional[openai.AsyncOpenAI] = None
+db_pool: Optional[asyncpg.Pool] = None
+
+# --- Database Connection Pool Setup ---
+async def create_db_pool():
+    """Create asyncpg connection pool for better performance"""
+    global db_pool
+    try:
+        # Use direct connection with connection string
+        # You'll need to provide SUPABASE_DB_URL in environment
+        db_url = os.getenv("SUPABASE_DB_URL", "").strip()
+        
+        if not db_url:
+            # Construct from Supabase URL if direct DB URL not provided
+            # This is a fallback - you should provide SUPABASE_DB_URL for production
+            logger.warning("SUPABASE_DB_URL not provided. Using fallback construction.")
+            return False
+        
+        db_pool = await asyncpg.create_pool(
+            dsn=db_url,
+            min_size=10,  # Increased for better performance
+            max_size=30,  # Increased for better concurrency
+            command_timeout=30,  # Reduced for faster failure detection
+            server_settings={
+                'application_name': 'spikedai_backend',
+                'jit': 'off',  # Disable JIT for simple queries
+            }
+        )
+        logger.info("Database connection pool created successfully")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to create database pool: {e}")
+        return False
+
+# --- Redis Connection Setup ---
+async def create_redis_client():
+    """Create Redis client for caching"""
+    global redis_client
+    try:
+        redis_client = redis.from_url(REDIS_URL, decode_responses=True)
+        await redis_client.ping()
+        logger.info("Redis client connected successfully")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to connect to Redis: {e}")
+        redis_client = None
+        return False
+
+# --- GCS Client (unchanged) ---
+gcs_client = None
+
+def get_gcs_client() -> storage.Client:
+    global gcs_client
+    if gcs_client is None:
+        try:
+            logger.info("Initializing Google Cloud Storage client.")
+            gcs_client = storage.Client()
+        except Exception as e:
+            logger.error(f"Failed to initialize GCS client: {e}")
+            raise
+    return gcs_client
+
+# --- OpenAI Embeddings ---
+async def get_openai_embeddings(texts: List[str], namespace: str = "default") -> List[List[float]]:
+    """Generate embeddings using OpenAI text-embedding-3-small"""
+    if not openai_client:
+        raise HTTPException(status_code=500, detail="OpenAI client not initialized")
+    
+    try:
+        # Add namespace prefix to texts for better separation
+        prefixed_texts = [f"[{namespace}] {text}" for text in texts]
+        
+        response = await openai_client.embeddings.create(
+            model="text-embedding-3-small",
+            input=prefixed_texts,
+            encoding_format="float"
+        )
+        
+        embeddings = [data.embedding for data in response.data]
+        logger.info(f"Generated {len(embeddings)} embeddings for namespace '{namespace}'")
+        return embeddings
+        
+    except Exception as e:
+        logger.error(f"Failed to generate embeddings: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to generate embeddings: {str(e)}")
+
+# --- Vector Database Operations ---
+async def store_document_chunks(
+    document_id: str, 
+    chunks: List[str], 
+    metadata: Dict,
+    namespace: str = "default"
+) -> bool:
+    """Store document chunks with embeddings in Supabase"""
+    try:
+        # Generate embeddings
+        embeddings = await get_openai_embeddings(chunks, namespace)
+        
+        # Prepare data for batch insert
+        chunk_data = []
+        for i, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
+            chunk_data.append({
+                'document_id': document_id,
+                'chunk_index': i,
+                'chunk_text': chunk,
+                'embedding': embedding,
+                'token_count': len(tokenizer.encode(chunk)),
+                'namespace': namespace,
+                'metadata': metadata
+            })
+        
+        # Batch insert using asyncpg for better performance
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                await conn.executemany("""
+                    INSERT INTO document_chunks 
+                    (document_id, chunk_index, chunk_text, embedding, token_count, namespace, metadata)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                """, [
+                    (
+                        item['document_id'], item['chunk_index'], item['chunk_text'],
+                        '[' + ','.join(map(str, item['embedding'])) + ']', item['token_count'], item['namespace'],
+                        json.dumps(item['metadata'])
+                    ) for item in chunk_data
+                ])
+                
+                # Update document chunk count
+                await conn.execute("""
+                    UPDATE documents SET chunk_count = $1, processed_at = NOW()
+                    WHERE id = $2
+                """, len(chunks), document_id)
+                
+        logger.info(f"Stored {len(chunks)} chunks for document {document_id}")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Failed to store document chunks: {e}")
+        return False
+
+async def store_website_chunks(
+    website_identifier: str,
+    url: str, 
+    title: str,
+    chunks: List[str],
+    namespace: str = "default"
+) -> bool:
+    """Store website chunks with embeddings in Supabase"""
+    try:
+        embeddings = await get_openai_embeddings(chunks, namespace)
+        
+        chunk_data = []
+        for i, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
+            chunk_data.append({
+                'website_identifier': website_identifier,
+                'url': url,
+                'title': title,
+                'chunk_index': i,
+                'chunk_text': chunk,
+                'embedding': embedding,
+                'token_count': len(tokenizer.encode(chunk)),
+                'namespace': namespace,
+                'metadata': {'url': url, 'title': title}
+            })
+        
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                await conn.executemany("""
+                    INSERT INTO website_chunks 
+                    (website_identifier, url, title, chunk_index, chunk_text, embedding, token_count, namespace, metadata)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                """, [
+                    (
+                        item['website_identifier'], item['url'], item['title'],
+                        item['chunk_index'], item['chunk_text'], '[' + ','.join(map(str, item['embedding'])) + ']',
+                        item['token_count'], item['namespace'], json.dumps(item['metadata'])
+                    ) for item in chunk_data
+                ])
+                
+        logger.info(f"Stored {len(chunks)} website chunks for {website_identifier}")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Failed to store website chunks: {e}")
+        return False
+
+async def search_similar_chunks(
+    query: str, 
+    namespace: str = "default",
+    limit: int = TOP_K,
+    similarity_threshold: float = 0.3
+) -> Tuple[List[str], List[str]]:
+    """Search for similar chunks using pgvector cosine similarity"""
+    try:
+        # Generate query embedding
+        query_embeddings = await get_openai_embeddings([query], namespace)
+        query_embedding = query_embeddings[0]
+        
+        # Create cache key for Redis
+        cache_key = f"search:{namespace}:{hashlib.md5(query.encode()).hexdigest()}"
+        
+        # Try Redis cache first
+        if redis_client:
+            try:
+                cached_result = await redis_client.get(cache_key)
+                if cached_result:
+                    result = json.loads(cached_result)
+                    logger.info(f"Cache hit for query: {query[:50]}...")
+                    return result['chunks'], result['sources']
+            except Exception as e:
+                logger.warning(f"Redis cache read failed: {e}")
+        
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                # Combined query for both document_chunks and website_chunks (much faster)
+                combined_results = await conn.fetch("""
+                    SELECT chunk_text, source, similarity, source_type FROM (
+                        SELECT 
+                            dc.chunk_text,
+                            d.filename as source,
+                            1 - (dc.embedding <=> $1::vector) as similarity,
+                            'document' as source_type
+                        FROM document_chunks dc
+                        JOIN documents d ON dc.document_id = d.id
+                        WHERE dc.namespace = $2 AND dc.embedding IS NOT NULL
+                        
+                        UNION ALL
+                        
+                        SELECT 
+                            wc.chunk_text,
+                            wc.url as source,
+                            1 - (wc.embedding <=> $1::vector) as similarity,
+                            'website' as source_type
+                        FROM website_chunks wc
+                        WHERE wc.namespace = $2 AND wc.embedding IS NOT NULL
+                    ) combined
+                    WHERE similarity > $3
+                    ORDER BY similarity DESC
+                    LIMIT $4
+                """, format_embedding_for_postgres(query_embedding), namespace, similarity_threshold, limit)
+                
+                # Extract results (no need for Python-side sorting since DB does it)
+                chunks = [row['chunk_text'] for row in combined_results]
+                sources = list(set([row['source'] for row in combined_results]))
+                
+                # Cache results in Redis for 5 minutes
+                if redis_client and chunks:
+                    try:
+                        cache_data = {'chunks': chunks, 'sources': sources}
+                        await redis_client.setex(cache_key, 300, json.dumps(cache_data))
+                    except Exception as e:
+                        logger.warning(f"Redis cache write failed: {e}")
+                
+                logger.info(f"Found {len(chunks)} similar chunks for query in namespace '{namespace}'")
+                return chunks, sources
+        
+        return [], []
+        
+    except Exception as e:
+        logger.error(f"Failed to search similar chunks: {e}")
+        return [], []
+
+# --- Document Storage Operations ---
+async def store_document_metadata(
+    filename: str,
+    original_filename: str,
+    file_size: int,
+    content_type: str,
+    gcs_path: str,
+    namespace: str = "default"
+) -> str:
+    """Store document metadata and return document ID"""
+    try:
+        document_id = str(uuid4())
+        
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                await conn.execute("""
+                    INSERT INTO documents 
+                    (id, filename, original_filename, file_size, content_type, gcs_path, namespace, metadata)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                """, document_id, filename, original_filename, file_size, content_type, 
+                gcs_path, namespace, json.dumps({}))
+                
+        logger.info(f"Stored document metadata: {filename}")
+        return document_id
+        
+    except Exception as e:
+        logger.error(f"Failed to store document metadata: {e}")
+        raise HTTPException(status_code=500, detail="Failed to store document metadata")
+
+async def get_all_documents(namespace: str = "default") -> List[Dict]:
+    """Get all documents for a namespace"""
+    try:
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                rows = await conn.fetch("""
+                    SELECT id, filename, original_filename, file_size, content_type, 
+                           upload_date, chunk_count, gcs_path
+                    FROM documents 
+                    WHERE namespace = $1
+                    ORDER BY upload_date DESC
+                """, namespace)
+                
+                return [dict(row) for row in rows]
+        return []
+        
+    except Exception as e:
+        logger.error(f"Failed to get documents: {e}")
+        return []
+
+async def delete_document_by_filename(filename: str, namespace: str = "default") -> bool:
+    """Delete document and all its chunks"""
+    try:
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                # Delete chunks first (cascade should handle this, but being explicit)
+                await conn.execute("""
+                    DELETE FROM document_chunks 
+                    WHERE document_id IN (
+                        SELECT id FROM documents 
+                        WHERE filename = $1 AND namespace = $2
+                    )
+                """, filename, namespace)
+                
+                # Delete document
+                result = await conn.execute("""
+                    DELETE FROM documents 
+                    WHERE filename = $1 AND namespace = $2
+                """, filename, namespace)
+                
+                deleted = result.split()[-1] != '0'  # Extract number of deleted rows
+                
+                if deleted:
+                    logger.info(f"Deleted document and chunks: {filename}")
+                    # Clear related cache entries
+                    if redis_client:
+                        try:
+                            pattern = f"search:{namespace}:*"
+                            keys = await redis_client.keys(pattern)
+                            if keys:
+                                await redis_client.delete(*keys)
+                        except Exception as e:
+                            logger.warning(f"Failed to clear cache: {e}")
+                
+                return deleted
+        return False
+        
+    except Exception as e:
+        logger.error(f"Failed to delete document: {e}")
+        return False
+
+async def delete_website_by_identifier(website_identifier: str, namespace: str = "default") -> bool:
+    """Delete website and all its chunks"""
+    try:
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                result = await conn.execute("""
+                    DELETE FROM website_chunks 
+                    WHERE website_identifier = $1 AND namespace = $2
+                """, website_identifier, namespace)
+                
+                deleted = result.split()[-1] != '0'
+                
+                if deleted:
+                    logger.info(f"Deleted website chunks: {website_identifier}")
+                    # Clear cache
+                    if redis_client:
+                        try:
+                            pattern = f"search:{namespace}:*"
+                            keys = await redis_client.keys(pattern)
+                            if keys:
+                                await redis_client.delete(*keys)
+                        except Exception as e:
+                            logger.warning(f"Failed to clear cache: {e}")
+                
+                return deleted
+        return False
+        
+    except Exception as e:
+        logger.error(f"Failed to delete website: {e}")
+        return False
+
+async def reset_all_data(namespace: str = "default") -> int:
+    """Delete all documents and chunks for a namespace"""
+    try:
+        total_deleted = 0
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                # Delete document chunks
+                doc_result = await conn.execute("""
+                    DELETE FROM document_chunks 
+                    WHERE namespace = $1
+                """, namespace)
+                
+                # Delete documents  
+                docs_result = await conn.execute("""
+                    DELETE FROM documents 
+                    WHERE namespace = $1
+                """, namespace)
+                
+                # Delete website chunks
+                web_result = await conn.execute("""
+                    DELETE FROM website_chunks 
+                    WHERE namespace = $1
+                """, namespace)
+                
+                total_deleted = (
+                    int(doc_result.split()[-1]) + 
+                    int(docs_result.split()[-1]) + 
+                    int(web_result.split()[-1])
+                )
+                
+                # Clear all cache for namespace
+                if redis_client:
+                    try:
+                        pattern = f"search:{namespace}:*"
+                        keys = await redis_client.keys(pattern)
+                        if keys:
+                            await redis_client.delete(*keys)
+                    except Exception as e:
+                        logger.warning(f"Failed to clear cache: {e}")
+                
+                logger.info(f"Reset all data for namespace '{namespace}', deleted {total_deleted} records")
+                
+        return total_deleted
+        
+    except Exception as e:
+        logger.error(f"Failed to reset data: {e}")
+        return 0
+
+# --- Initialize clients ---
+async def initialize_clients():
+    """Initialize all clients on startup"""
+    global supabase, openai_client
+    
+    try:
+        # Initialize Supabase client
+        supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+        logger.info("Supabase client initialized")
+        
+        # Initialize OpenAI client
+        openai_client = openai.AsyncOpenAI(api_key=OPENAI_API_KEY)
+        logger.info("OpenAI client initialized")
+        
+        # Initialize database pool
+        await create_db_pool()
+        
+        # Initialize Redis client
+        await create_redis_client()
+        
+        return True
+        
+    except Exception as e:
+        logger.error(f"Failed to initialize clients: {e}")
+        return False
+
+# --- Settings Management (unchanged from original) ---
+app_settings = {
+    "customPrompt": "",
+    "personality": "professional", 
+    "responseStyle": "detailed",
+    "tone": "neutral"
+}
+
+def save_settings_to_gcs():
+    """Saves the current app_settings dictionary to a JSON file in GCS."""
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(GCS_SETTINGS_BLOB_NAME)
+        settings_json = json.dumps(app_settings, indent=2)
+        blob.upload_from_string(settings_json, content_type='application/json')
+        logger.info(f"Settings saved to gs://{GCS_BUCKET_NAME}/{GCS_SETTINGS_BLOB_NAME}")
+    except Exception as e:
+        logger.error(f"Failed to save settings to GCS: {e}", exc_info=True)
+
+def load_settings_from_gcs():
+    """Loads the app_settings dictionary from a JSON file in GCS."""
+    global app_settings
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(GCS_SETTINGS_BLOB_NAME)
+        
+        if blob.exists():
+            settings_json = blob.download_as_text()
+            loaded_settings = json.loads(settings_json)
+            app_settings.update(loaded_settings)
+            logger.info(f"Settings loaded from gs://{GCS_BUCKET_NAME}/{GCS_SETTINGS_BLOB_NAME}")
+        else:
+            logger.warning("Settings file not found in GCS. Using default settings and creating file.")
+            save_settings_to_gcs()
+            
+    except Exception as e:
+        logger.error(f"Failed to load settings from GCS. Using default settings. Error: {e}", exc_info=True)
+
+# --- Initialize Groq model ---
+MODEL = None
+QUESTIONS_FILE = "previous_questions.json"
+
+def initialize_model():
+    """Initialize the model once at startup"""
+    global MODEL
+    try:
+        from langchain_groq import ChatGroq
+        if MODEL is None:
+            MODEL = ChatGroq(model="llama-3.3-70b-versatile", groq_api_key=GROQ_API_KEY)
+        return MODEL
+    except ImportError:
+        logger.error("langchain_groq not available. Install with: pip install langchain_groq")
+        return None
+
+# --- Lifespan Management ---
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manages application startup and shutdown events."""
+    logger.info("API Lifespan: Startup sequence initiated.")
+    try:
+        load_settings_from_gcs()
+        initialize_model()
+        
+        # Initialize all clients
+        if not await initialize_clients():
+            raise RuntimeError("Failed to initialize required clients")
+
+        if not os.path.exists(QUESTIONS_FILE):
+            with open(QUESTIONS_FILE, "w") as f:
+                json.dump({"questions": []}, f)
+        
+        logger.info("API Lifespan: Startup complete. Ready to serve requests.")
+        yield
+        
+    except Exception as e:
+        logger.critical(f"API Lifespan: FATAL STARTUP ERROR: {e}", exc_info=True)
+        raise
+    finally:
+        logger.info("API Lifespan: Shutdown sequence initiated.")
+        # Close connections
+        if db_pool:
+            await db_pool.close()
+        if redis_client:
+            await redis_client.close()
+        logger.info("API Lifespan: Shutdown complete.")
+
+app = FastAPI(
+    title="SpikedAI Backend API",
+    version="5.0.0", 
+    description="FastAPI based backend for SPIKED AI with Supabase + pgvector.",
+    lifespan=lifespan
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# --- Question Bank ---
+def extract_questions_from_pdf_gcs(pdf_path: Path) -> list:
+    """Downloads a PDF from GCS and extracts lines/questions from it."""
+    questions = []
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob = bucket.blob(str(pdf_path))
+        if not blob.exists():
+            logger.warning(f"Question bank PDF not found in GCS at {pdf_path}. No golden questions loaded.")
+            return []
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=True) as tmp:
+            blob.download_to_filename(tmp.name)
+            doc = fitz.open(tmp.name)
+            for page in doc:
+                text = page.get_textpage().extractText()
+                lines = [line.strip() for line in text.splitlines() if line.strip()]
+                questions.extend(lines)
+            doc.close()
+    except Exception as e:
+        logger.error(f"Failed to extract questions from GCS PDF: {e}")
+    return questions
+
+# Load question bank at startup
+QUESTION_BANK_GCS_PATH = "Question_Bank/question_bank.pdf"
+QUESTION_BANK = extract_questions_from_pdf_gcs(Path(QUESTION_BANK_GCS_PATH))
+logger.info(f"Loaded {len(QUESTION_BANK)} questions from gs://{GCS_BUCKET_NAME}/{QUESTION_BANK_GCS_PATH}")
+
+# --- Pydantic Models ---
+class AskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+    namespace: str = Field(default="default", max_length=50)
+
+class UploadResponse(BaseModel):
+    message: str
+    filename: str
+    chunks_added: int
+    total_chunks: int
+
+class AskResponse(BaseModel):
+    answer: str
+    question: str
+    sources: List[dict]
+    client_followups: List[str] = Field(default_factory=list)
+    sales_followups: List[str] = Field(default_factory=list)
+
+class Source(BaseModel):
+    filename: str
+
+class GetQuestionsRequest(BaseModel):
+    transcript: str = Field(..., min_length=1)
+    namespace: str = Field(default="default", max_length=50)
+
+class GetQuestionsResponse(BaseModel):
+    questions: List[str]
+    sources: List[Source]
+
+class SettingsModel(BaseModel):
+    customPrompt: Optional[str] = ""
+    personality: Optional[str] = "professional"
+    responseStyle: Optional[str] = "detailed" 
+    tone: Optional[str] = "neutral"
+
+class CrawlRequest(BaseModel):
+    url: HttpUrl
+    identifier: str = Field(..., min_length=1, max_length=100)
+    namespace: str = Field(default="default", max_length=50)
+
+class CrawlResponse(BaseModel):
+    message: str
+    url: str
+    identifier: str
+    chunks_added: int
+    total_chunks: int
+
+class WebsiteURLResponse(BaseModel):
+    url: str
+    identifier: str
+
+# --- Utility Functions ---
+def sanitize_filename(filename: str) -> str:
+    """Sanitizes filename for safe storage."""
+    return re.sub(r'[<>:"/\\|?*]', '_', filename)
+
+def format_embedding_for_postgres(embedding_list):
+    """Convert Python list to PostgreSQL vector string format"""
+    return '[' + ','.join(map(str, embedding_list)) + ']'
+
+def chunk_text(text: str) -> List[str]:
+    """Chunks text into smaller pieces using a tokenizer."""
+    if not text: 
+        return []
+    tokens = tokenizer.encode(text)
+    chunks_by_tokens = [tokens[i:i + CHUNK_SIZE] for i in range(0, len(tokens), CHUNK_SIZE - OVERLAP_SIZE)]
+    return [tokenizer.decode(chunk) for chunk in chunks_by_tokens]
+
+def extract_text_from_file(file_path: Path) -> str:
+    """Extracts text from various file types, using OCR as a fallback for PDFs."""
+    ext = file_path.suffix.lower()
+    text = ""
+    try:
+        if ext == ".pdf":
+            doc = fitz.Document(str(file_path))
+            for page in doc:
+                page_text = page.get_textpage().extractText()
+                page_num = page.number if page.number is not None else 0
+                if page_text and page_text.strip():
+                    text += f"\n--- Page {page_num + 1} ---\n{page_text}"
+                else:  # Fallback to OCR for image-based pages
+                    images = convert_from_path(str(file_path), first_page=page_num + 1, last_page=page_num + 1)
+                    if images:
+                        ocr_text = pytesseract.image_to_string(images[0])
+                        if ocr_text and ocr_text.strip():
+                            text += f"\n--- Page {page_num + 1} [OCR] ---\n{ocr_text}"
+        elif ext == ".docx":
+            doc = docx.Document(str(file_path))
+            text = "\n".join([para.text for para in doc.paragraphs if para.text.strip()])
+        elif ext in [".xlsx", ".xls"]:
+            wb = openpyxl.load_workbook(file_path, data_only=True)
+            for sheet in wb.worksheets:
+                for row in sheet.iter_rows():
+                    row_text = [str(cell.value) for cell in row if cell.value is not None]
+                    if any(cell.strip() for cell in row_text): 
+                        text += "\t".join(row_text) + "\n"
+        elif ext in [".pptx", ".ppt"]:
+            prs = Presentation(str(file_path))
+            for slide in prs.slides:
+                slide_text = [
+                    shape.text_frame.text  # type: ignore
+                    for shape in slide.shapes
+                    if hasattr(shape, "text_frame") and shape.text_frame is not None and hasattr(shape.text_frame, "text") and shape.text_frame.text and shape.text_frame.text.strip()  # type: ignore
+                ]
+                if slide_text: 
+                    text += "\n".join(slide_text) + "\n"
+        elif ext == ".html":
+            logger.info(f"Extracting text from crawled HTML file: {file_path.name}")
+            html_content = file_path.read_text(encoding='utf-8')
+            extracted_text = extract(html_content, include_comments=False, include_tables=True)
+            if extracted_text:
+                text = extracted_text
+            else:
+                logger.warning(f"Trafilatura returned no content for {file_path.name}, falling back to BeautifulSoup.")
+                soup = BeautifulSoup(html_content, 'html.parser')
+                text = soup.get_text(separator='\n', strip=True)
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
+
+        if not text.strip():
+            raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
+        return text.strip()
+
+    except Exception as e:
+        logger.error(f"Failed to extract text from {file_path.name}: {e}", exc_info=True)
+        if isinstance(e, HTTPException): 
+            raise
+        raise HTTPException(status_code=500, detail=f"Error processing file {file_path.name}")
+
+# --- Groq API Function ---
+async def query_groq(messages: List[dict]) -> str:
+    """Query Groq API with messages and return response."""
+    try:
+        headers = {
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        
+        payload = {
+            "model": GROQ_MODEL,
+            "messages": messages,
+            "temperature": 0.1,
+            "max_tokens": 1500
+        }
+        
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(GROQ_API_URL, json=payload, headers=headers)
+            response.raise_for_status()
+            
+            result = response.json()
+            return result['choices'][0]['message']['content']
+            
+    except Exception as e:
+        logger.error(f"Groq API error: {e}")
+        raise HTTPException(status_code=500, detail="Failed to get AI response")
+
+# --- Question Analysis Function ---
+def find_golden_questions(followups: list, question_bank: list, threshold: float = 0.85) -> tuple[list, list]:
+    """Returns (golden_questions, other_questions) based on similarity to the question bank."""
+    golden, others = [], []
+    for fq in followups:
+        is_golden = any(
+            difflib.SequenceMatcher(None, fq.lower(), q.lower()).ratio() > threshold
+            for q in question_bank
+        )
+        (golden if is_golden else others).append(fq)
+    return golden, others
+
+# --- Core API Endpoints ---
+
+@app.get("/", summary="Health Check", tags=["System"])
+def read_root():
+    return {"message": "SpikedAI Backend API is running with Supabase + pgvector!", "version": "5.0.0"}
+
+@app.get("/settings", response_model=SettingsModel, summary="Get current AI settings", tags=["Settings"])
+async def get_settings():
+    """Returns the current AI assistant settings."""
+    return SettingsModel(**app_settings)
+
+@app.post("/settings", response_model=SettingsModel, summary="Update AI settings", tags=["Settings"])
+async def update_settings(settings: SettingsModel, background_tasks: BackgroundTasks):
+    """Updates the AI assistant settings and saves them to GCS."""
+    global app_settings
+    app_settings.update(settings.dict(exclude_unset=True))
+    background_tasks.add_task(save_settings_to_gcs)
+    return SettingsModel(**app_settings)
+
+@app.post("/upload", response_model=UploadResponse, summary="Upload and Process a Document", tags=["Search AI"])
+async def upload_file(
+    file: UploadFile = File(...),
+    namespace: str = Form(default="default")
+):
+    """Upload and process a document, storing it in GCS and indexing chunks in Supabase."""
+    
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename provided.")
+    
+    # Validate file extension
+    file_ext = Path(file.filename).suffix.lower()
+    if file_ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Unsupported file type: {file_ext}. Allowed: {', '.join(ALLOWED_EXTENSIONS)}"
+        )
+    
+    sanitized_filename = sanitize_filename(file.filename)
+    
+    try:
+        # Save file temporarily for processing
+        with tempfile.NamedTemporaryFile(delete=False, suffix=file_ext) as tmp_file:
+            content = await file.read()
+            tmp_file.write(content)
+            tmp_path = Path(tmp_file.name)
+        
+        try:
+            # Extract text
+            text = extract_text_from_file(tmp_path)
+            
+            # Chunk text
+            text_chunks = chunk_text(text)
+            if not text_chunks:
+                raise HTTPException(status_code=400, detail="No meaningful content could be extracted.")
+            
+            # Upload to GCS
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            gcs_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
+            blob = bucket.blob(gcs_path)
+            blob.upload_from_string(content, content_type=file.content_type)
+            
+            # Store document metadata
+            document_id = await store_document_metadata(
+                filename=sanitized_filename,
+                original_filename=file.filename,
+                file_size=len(content),
+                content_type=file.content_type or "application/octet-stream",
+                gcs_path=gcs_path,
+                namespace=namespace
+            )
+            
+            # Store chunks with embeddings
+            metadata = {
+                "filename": sanitized_filename,
+                "original_filename": file.filename,
+                "file_type": file_ext,
+                "upload_date": datetime.now(timezone.utc).isoformat()
+            }
+            
+            success = await store_document_chunks(
+                document_id=document_id,
+                chunks=text_chunks,
+                metadata=metadata,
+                namespace=namespace
+            )
+            
+            if not success:
+                raise HTTPException(status_code=500, detail="Failed to store document chunks")
+            
+            logger.info(f"Successfully processed {sanitized_filename}: {len(text_chunks)} chunks")
+            
+            return UploadResponse(
+                message=f"Document '{file.filename}' uploaded and processed successfully.",
+                filename=sanitized_filename,
+                chunks_added=len(text_chunks),
+                total_chunks=len(text_chunks)
+            )
+            
+        finally:
+            # Clean up temporary file
+            try:
+                tmp_path.unlink()
+            except Exception as e:
+                logger.warning(f"Failed to delete temporary file: {e}")
+                
+    except Exception as e:
+        logger.error(f"Unexpected error during upload: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred.")
+
+@app.post("/ask", response_model=AskResponse, summary="Ask a Question and get relevant information and follow-up questions")
+async def ask_question(request: AskRequest):
+    """
+    Searches for relevant context from uploaded documents using pgvector similarity search,
+    uses an LLM to answer the question, and generates follow-up questions.
+    """
+    
+    question = request.question.strip()
+    namespace = request.namespace
+    
+    if not question:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
+    
+    # Search for similar chunks
+    relevant_chunks, sources = await search_similar_chunks(
+        query=question, 
+        namespace=namespace,
+        limit=TOP_K
+    )
+    
+    if not relevant_chunks:
+        return AskResponse(
+            answer="I couldn't find relevant information in the uploaded documents to answer your question.",
+            question=question,
+            sources=[],
+            client_followups=[],
+            sales_followups=[]
+        )
+    
+    # Prepare context
+    context = "\n\n".join(relevant_chunks)
+    
+    # Dynamic prompt injection
+    custom_prompt_section = app_settings.get("customPrompt", "")
+    
+    base_system_prompt = """
+Your responsibilities:
+1. Provide detailed answers to questions using the provided context.
+2. Structure the response clearly by breaking it into multiple paragraphs as needed. Use appropriate formatting to highlight key points, such as bold text for emphasis, bullet points for lists, and headings for sectioning.
+3. If the context is insufficient, state so clearly.
+4. If the question includes general knowledge, use it to enhance your answer.
+5. After your answer, generate two sets of follow-up questions (each as a bullet list):
+   - Sales Follow-up Questions: Questions the sales person can ask the client, answerable using the context but not already covered in the answer.
+        Start with phrases like:
+            Would you like to know...,
+            Should I walk you through...,
+            Do you want to explore...,
+            Can I show you...,
+            Are you interested in...
+   - Client Follow-up Questions: Questions the client might ask the sales person, answerable using the context but not already covered in the answer.
+6. Never hallucinate. If information is missing, say so.
+7. If no context is provided, respond accordingly.
+
+Structure your response as:
+Answer:
+<your answer>
+
+Sales Follow-up Questions:
+- <question 1>
+- <question 2>
+...
+
+Client Follow-up Questions:
+- <question 1>
+- <question 2>
+...
+"""
+    
+    final_system_prompt = f"{custom_prompt_section}\n\n{base_system_prompt}"
+    
+    messages = [
+        {"role": "system", "content": final_system_prompt},
+        {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"}
+    ]
+    
+    try:
+        raw_response = await query_groq(messages)
+        
+        # Clean answer extraction
+        answer_match = re.split(r"(?i)\n\s*sales follow[- ]?up questions[:\-]?\s*\n", raw_response)
+        clean_answer = answer_match[0].strip() if answer_match else raw_response.strip()
+        
+        # Remove "Answer:" prefix if present
+        if clean_answer.startswith("Answer:"):
+            clean_answer = clean_answer[7:].strip()
+        
+        # Extract follow-up questions
+        sales_followups = []
+        client_followups = []
+        
+        # Extract sales follow-ups
+        sales_match = re.search(
+            r"(?i)sales follow[- ]?up questions[:\-]?\s*(.*?)(?:(?:client follow[- ]?up questions[:\-]?)|$)",
+            raw_response,
+            re.DOTALL
+        )
+        if sales_match:
+            sales_text = sales_match.group(1).strip()
+            sales_followups = [
+                line.strip().lstrip('-').strip() 
+                for line in sales_text.split('\n') 
+                if line.strip() and line.strip().startswith('-')
+            ]
+        
+        # Extract client follow-ups
+        client_match = re.search(
+            r"(?i)client follow[- ]?up questions[:\-]?\s*(.*)", raw_response, re.DOTALL
+        )
+        if client_match:
+            client_text = client_match.group(1).strip()
+            client_followups = [
+                line.strip().lstrip('-').strip() 
+                for line in client_text.split('\n') 
+                if line.strip() and line.strip().startswith('-')
+            ]
+        
+        # Categorize questions
+        sales_golden, sales_regular = find_golden_questions(sales_followups, QUESTION_BANK)
+        client_golden, client_regular = find_golden_questions(client_followups, QUESTION_BANK)
+        
+        # Format sources
+        source_list = [{"filename": source} for source in sources]
+        
+        logger.info(f"Successfully answered question for namespace '{namespace}' with {len(relevant_chunks)} chunks")
+        
+        return AskResponse(
+            answer=clean_answer,
+            question=question,
+            sources=source_list,
+            client_followups=client_golden + client_regular,
+            sales_followups=sales_golden + sales_regular
+        )
+        
+    except Exception as e:
+        logger.error(f"Error processing question: {e}")
+        raise HTTPException(status_code=500, detail="Failed to process question")
+
+@app.get("/documents", summary="List all indexed documents and metadata")
+async def list_documents(namespace: str = "default"):
+    """Returns a list of all documents that have been uploaded and indexed."""
+    try:
+        documents = await get_all_documents(namespace)
+        return {
+            "total_documents": len(documents),
+            "namespace": namespace,
+            "documents": documents
+        }
+    except Exception as e:
+        logger.error(f"Error listing documents: {e}")
+        raise HTTPException(status_code=500, detail="Failed to list documents")
+
+@app.delete("/documents/{filename}", summary="Delete a Document and its Embeddings", tags=["Document Management"])
+async def delete_document(filename: str, namespace: str = "default"):
+    """
+    Deletes a document and all its associated chunks from the database and GCS.
+    """
+    sanitized_filename = sanitize_filename(filename)
+    
+    try:
+        # Delete from database
+        deleted = await delete_document_by_filename(sanitized_filename, namespace)
+        
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Document '{filename}' not found")
+        
+        # Delete from GCS
+        try:
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
+            blob = bucket.blob(blob_path)
+            if blob.exists():
+                blob.delete()
+                logger.info(f"Deleted document from GCS: {blob_path}")
+        except Exception as e:
+            logger.warning(f"Failed to delete document from GCS: {e}")
+        
+        return {"message": f"Document '{filename}' deleted successfully"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting document: {e}")
+        raise HTTPException(status_code=500, detail="Failed to delete document")
+
+@app.delete("/reset", summary="Delete all documents and vector DB", tags=["Document Management"])
+async def delete_all_documents(namespace: str = "default"):
+    """Deletes all documents and their embeddings for a specific namespace."""
+    try:
+        deleted_count = await reset_all_data(namespace)
+        
+        # Also clean up GCS files (optional - you might want to keep them)
+        deleted_blobs = []
+        try:
+            client = get_gcs_client()
+            bucket = client.bucket(GCS_BUCKET_NAME)
+            
+            # List and delete all document files
+            blobs = bucket.list_blobs(prefix=GCS_DOCS_PREFIX)
+            for blob in blobs:
+                blob.delete()
+                deleted_blobs.append(blob.name)
+                
+        except Exception as e:
+            logger.warning(f"Failed to delete some files from GCS: {e}")
+        
+        return {
+            "message": f"All documents and vector DB deleted for namespace '{namespace}'",
+            "deleted_records": deleted_count,
+            "deleted_files": deleted_blobs
+        }
+        
+    except Exception as e:
+        logger.error(f"Error resetting data: {e}")
+        raise HTTPException(status_code=500, detail="Failed to reset data")
+
+@app.post("/getQuestions", response_model=GetQuestionsResponse, summary="Generate relevant questions from a transcript", tags=["Search AI"])
+async def get_questions(request: GetQuestionsRequest):
+    """
+    Analyzes a transcript to identify important topics and generates relevant questions
+    that can be answered by the uploaded documents.
+    """
+    try:
+        transcript = request.transcript.strip()
+        namespace = request.namespace
+        
+        if not transcript:
+            raise HTTPException(status_code=400, detail="Transcript cannot be empty.")
+        
+        # Simple keyword extraction and question generation
+        # You can enhance this with more sophisticated NLP
+        keywords = [word.strip() for word in transcript.split() if len(word.strip()) > 3]
+        
+        # Generate potential questions based on keywords
+        questions = []
+        for keyword in keywords[:10]:  # Limit to first 10 keywords
+            # Search for documents containing this keyword
+            chunks, sources = await search_similar_chunks(
+                query=keyword,
+                namespace=namespace,
+                limit=3
+            )
+            
+            if chunks:
+                # Generate questions based on found content
+                question = f"What information do you have about {keyword}?"
+                questions.append(question)
+        
+        # Remove duplicates and limit
+        unique_questions = list(set(questions))[:5]
+        source_list = [Source(filename="transcript_analysis")]
+        
+        return GetQuestionsResponse(
+            questions=unique_questions,
+            sources=source_list
+        )
+        
+    except Exception as e:
+        logger.error(f"Error generating questions: {e}")
+        raise HTTPException(status_code=500, detail="Failed to generate questions")
+
+@app.get("/chunks", summary="Get all chunks and their metadata", tags=["Document Management"])
+async def get_all_chunks(namespace: str = "default", limit: int = 100):
+    """
+    Returns all chunks and their metadata for debugging/inspection purposes.
+    """
+    try:
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                # Get document chunks
+                doc_rows = await conn.fetch("""
+                    SELECT 
+                        dc.id,
+                        dc.chunk_text,
+                        dc.chunk_index,
+                        dc.token_count,
+                        dc.metadata,
+                        d.filename,
+                        'document' as source_type
+                    FROM document_chunks dc
+                    JOIN documents d ON dc.document_id = d.id
+                    WHERE dc.namespace = $1
+                    ORDER BY d.filename, dc.chunk_index
+                    LIMIT $2
+                """, namespace, limit // 2)
+                
+                # Get website chunks
+                web_rows = await conn.fetch("""
+                    SELECT 
+                        id,
+                        chunk_text,
+                        chunk_index,
+                        token_count,
+                        metadata,
+                        website_identifier as filename,
+                        'website' as source_type
+                    FROM website_chunks
+                    WHERE namespace = $1
+                    ORDER BY website_identifier, chunk_index
+                    LIMIT $2
+                """, namespace, limit // 2)
+                
+                all_chunks = []
+                for row in doc_rows:
+                    all_chunks.append(dict(row))
+                for row in web_rows:
+                    all_chunks.append(dict(row))
+                
+                return {
+                    "total_chunks": len(all_chunks),
+                    "namespace": namespace,
+                    "chunks": all_chunks
+                }
+        
+        return {"total_chunks": 0, "namespace": namespace, "chunks": []}
+        
+    except Exception as e:
+        logger.error(f"Error getting chunks: {e}")
+        raise HTTPException(status_code=500, detail="Failed to get chunks")
+
+@app.post("/crawl", response_model=CrawlResponse, summary="Extract clean content from a URL and index it", tags=["Website"])
+async def crawl_and_extract(request: CrawlRequest = Body(...)):
+    """
+    Crawls a website URL, extracts clean content, and indexes it for search.
+    """
+    url = str(request.url)
+    identifier = request.identifier
+    namespace = request.namespace
+    
+    try:
+        # Download and extract content
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            
+            html_content = response.text
+            
+        # Extract clean text using trafilatura
+        extracted_text = extract(html_content, include_comments=False, include_tables=True)
+        
+        if not extracted_text:
+            # Fallback to BeautifulSoup
+            soup = BeautifulSoup(html_content, 'html.parser')
+            extracted_text = soup.get_text(separator='\n', strip=True)
+        
+        if not extracted_text or not extracted_text.strip():
+            raise HTTPException(status_code=400, detail="No content could be extracted from the URL")
+        
+        # Extract title
+        soup = BeautifulSoup(html_content, 'html.parser')
+        title = soup.title.string if soup.title else url
+        
+        # Chunk the text
+        text_chunks = chunk_text(extracted_text)
+        
+        if not text_chunks:
+            raise HTTPException(status_code=400, detail="No meaningful content could be chunked")
+        
+        # Store website chunks
+        success = await store_website_chunks(
+            website_identifier=identifier,
+            url=url,
+            title=title,
+            chunks=text_chunks,
+            namespace=namespace
+        )
+        
+        if not success:
+            raise HTTPException(status_code=500, detail="Failed to store website content")
+        
+        logger.info(f"Successfully crawled and indexed {url}: {len(text_chunks)} chunks")
+        
+        return CrawlResponse(
+            message=f"Website content from '{url}' extracted and indexed successfully.",
+            url=url,
+            identifier=identifier,
+            chunks_added=len(text_chunks),
+            total_chunks=len(text_chunks)
+        )
+        
+    except httpx.HTTPError as e:
+        logger.error(f"HTTP error crawling {url}: {e}")
+        raise HTTPException(status_code=400, detail=f"Failed to fetch URL: {str(e)}")
+    except Exception as e:
+        logger.error(f"Error crawling {url}: {e}")
+        raise HTTPException(status_code=500, detail="Failed to crawl and extract content")
+
+@app.get("/website/url/{identifier}", response_model=WebsiteURLResponse, summary="Get the original source URL for a crawled document", tags=["Website"])
+async def get_website_url(identifier: str, namespace: str = "default"):
+    """
+    Returns the original URL and metadata for a crawled website identifier.
+    """
+    try:
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                row = await conn.fetchrow("""
+                    SELECT url, website_identifier
+                    FROM website_chunks
+                    WHERE website_identifier = $1 AND namespace = $2
+                    LIMIT 1
+                """, identifier, namespace)
+                
+                if row:
+                    return WebsiteURLResponse(
+                        url=row['url'],
+                        identifier=row['website_identifier']
+                    )
+        
+        raise HTTPException(status_code=404, detail=f"Website identifier '{identifier}' not found")
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting website URL: {e}")
+        raise HTTPException(status_code=500, detail="Failed to get website URL")
+
+@app.delete("/website/{website}", summary="Delete a Website's Embeddings", tags=["Website"])
+async def delete_website(website: str, namespace: str = "default"):
+    """
+    Deletes all chunks associated with a website identifier.
+    """
+    try:
+        deleted = await delete_website_by_identifier(website, namespace)
+        
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Website '{website}' not found")
+        
+        return {"message": f"Website '{website}' deleted successfully"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting website: {e}")
+        raise HTTPException(status_code=500, detail="Failed to delete website")
+
+@app.get("/download/{filename}", summary="Download or view a document from GCS", tags=["Document Management"])
+async def download_document(filename: str, background_tasks: BackgroundTasks):
+    """
+    Downloads a document from GCS for viewing or downloading.
+    """
+    sanitized_filename = sanitize_filename(filename)
+    
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        blob_path = f"{GCS_DOCS_PREFIX}{sanitized_filename}"
+        blob = bucket.blob(blob_path)
+        
+        if not blob.exists():
+            raise HTTPException(status_code=404, detail=f"Document '{filename}' not found")
+        
+        # Download file content
+        file_content = blob.download_as_bytes()
+        
+        # Get content type
+        content_type = blob.content_type or "application/octet-stream"
+        
+        return StreamingResponse(
+            io.BytesIO(file_content),
+            media_type=content_type,
+            headers={"Content-Disposition": f"attachment; filename={filename}"}
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error downloading document: {e}")
+        raise HTTPException(status_code=500, detail="Failed to download document")
+
+# Additional helper endpoint for debugging
+@app.get("/health", summary="Detailed Health Check", tags=["System"])
+async def health_check():
+    """Returns detailed health status of all components."""
+    health_status = {
+        "api": "healthy",
+        "version": "5.0.0",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "components": {}
+    }
+    
+    # Check database
+    try:
+        if db_pool:
+            async with db_pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+            health_status["components"]["database"] = "healthy"
+        else:
+            health_status["components"]["database"] = "not_initialized"
+    except Exception as e:
+        health_status["components"]["database"] = f"error: {str(e)}"
+    
+    # Check Redis
+    try:
+        if redis_client:
+            await redis_client.ping()
+            health_status["components"]["redis"] = "healthy"
+        else:
+            health_status["components"]["redis"] = "not_initialized"
+    except Exception as e:
+        health_status["components"]["redis"] = f"error: {str(e)}"
+    
+    # Check OpenAI
+    try:
+        if openai_client:
+            health_status["components"]["openai"] = "configured"
+        else:
+            health_status["components"]["openai"] = "not_configured"
+    except Exception as e:
+        health_status["components"]["openai"] = f"error: {str(e)}"
+    
+    # Check GCS
+    try:
+        client = get_gcs_client()
+        bucket = client.bucket(GCS_BUCKET_NAME)
+        bucket.exists()
+        health_status["components"]["gcs"] = "healthy"
+    except Exception as e:
+        health_status["components"]["gcs"] = f"error: {str(e)}"
+    
+    return health_status
