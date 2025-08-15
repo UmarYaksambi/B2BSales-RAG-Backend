@@ -8,7 +8,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
     poppler-utils \
-    libgl1-mesa-glx \
+    libgl1 \
+    libglx-mesa0 \
     libgomp1 \
     ffmpeg \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
