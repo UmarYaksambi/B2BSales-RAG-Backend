@@ -2210,18 +2210,16 @@ async def generate_quiz_llm(request: GenerateQuestionsRequest):
     except Exception as e:
         print(f"Quiz generation error: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to generate quiz.")
-
+ 
 # --- Sentiment Analysis --- #
 
-# Data Models
+# ===== DATA MODELS =====
 class TranscriptSegment(BaseModel):
-    # ⭐ Make id optional and auto-generate if missing
     id: Optional[int] = None
     start: float
     end: float
     text: str
     language: str
-    # ⭐ Make created_at optional since API returns None sometimes
     created_at: Optional[str] = None
     speaker: Optional[str] = None
     absolute_start_time: str
@@ -2230,7 +2228,7 @@ class TranscriptSegment(BaseModel):
 class Transcript(BaseModel):
     id: int
     platform: str
-    native_meeting_id: str
+    meeting_id: str
     constructed_meeting_url: str
     status: str
     start_time: str
@@ -2246,7 +2244,7 @@ class CriticalAlert(BaseModel):
     context: str
     speaker: str
     acknowledged: bool = False
-    suggestion: str = ""  # 🆕 Now shows directly in alert box, no button needed
+    suggestion: str = ""
 
 class BuyingSignal(BaseModel):
     phrase: str
@@ -2255,16 +2253,6 @@ class BuyingSignal(BaseModel):
     signal_type: str
     points: int
     confidence: float
-
-class ActiveObjection(BaseModel):
-    id: str
-    type: str
-    phrase: str
-    timestamp: str
-    speaker: str
-    status: str  # "active" or "resolved"
-    confidence: float
-    context: str
 
 class ParticipantCard(BaseModel):
     speaker: str
@@ -2275,19 +2263,18 @@ class ParticipantCard(BaseModel):
     total_words: int
     buying_signals_count: int
     concerns_count: int
-    concerns_list: List[str]  # List of actual concern phrases
-    action_needed: str  # Clear action for sales rep
-    last_activity: str  # Timestamp of last speech
+    concerns_list: List[str]
+    action_needed: str
+    last_activity: str
 
 class ConversationHealth(BaseModel):
     overall_score: float  # 0-100
     health_status: str   # "healthy", "concerning", "critical"
-    risk_factors: List[str]  # List of risk indicators
-    positive_indicators: List[str]  # List of good signs
-    recommendation: str  # What to do next
+    risk_factors: List[str]
+    positive_indicators: List[str]
+    recommendation: str
     trend: str  # "improving", "declining", "stable"
 
-# 🆕 NEW: Engagement Score Model
 class ParticipantEngagement(BaseModel):
     speaker: str
     speaking_time_seconds: float
@@ -2295,50 +2282,53 @@ class ParticipantEngagement(BaseModel):
     total_words: int
     segment_count: int
 
-# 🆕 NEW: MEDPIC QnA Model
 class MedpicQnA(BaseModel):
     question: str
     answer: str
     timestamp: str
-    speakers: List[str]  # Who was involved in this Q&A
+    speakers: List[str]
+    duration_seconds: float = 0.0
+    segment_start: int = 0
+    segment_end: int = 0
 
-# 🆕 MODIFIED: MEDPIC Progress Model
+class MedpicCategory(BaseModel):
+    discussed: bool = False
+    percentage_of_meeting: float = 0.0
+    total_discussion_seconds: float = 0.0
+    qna_list: List[MedpicQnA] = []
+    current_qna_index: int = 0
+    total_qna_count: int = 0
+
 class MedpicProgress(BaseModel):
-    metrics: bool
-    economic_buyer: bool
-    decision_criteria: bool
-    decision_process: bool
-    identify_pain: bool
-    champion: bool
-    # Add Q&A details for each category
-    metrics_qna: Optional[MedpicQnA] = None
-    economic_buyer_qna: Optional[MedpicQnA] = None
-    decision_criteria_qna: Optional[MedpicQnA] = None
-    decision_process_qna: Optional[MedpicQnA] = None
-    identify_pain_qna: Optional[MedpicQnA] = None
-    champion_qna: Optional[MedpicQnA] = None
+    metrics: MedpicCategory = MedpicCategory()
+    economic_buyer: MedpicCategory = MedpicCategory()
+    decision_criteria: MedpicCategory = MedpicCategory()
+    decision_process: MedpicCategory = MedpicCategory()
+    identify_pain: MedpicCategory = MedpicCategory()
+    champion: MedpicCategory = MedpicCategory()
+    total_meeting_duration: float = 0.0
+    most_discussed_category: str = ""
+    least_discussed_category: str = ""
 
 class SentimentAnalysisResponse(BaseModel):
     critical_alerts: List[CriticalAlert]
     buying_signals: Dict[str, Any]
-    participant_cards: List[ParticipantCard]  # 🆕 NEW - replaces active_objections
-    conversation_health: ConversationHealth   # 🆕 NEW - overall health score
+    participant_cards: List[ParticipantCard]
+    conversation_health: ConversationHealth
     engagement_scores: List[ParticipantEngagement]
     medpic_progress: MedpicProgress
     last_updated: str
 
+# ===== CONFIGURATION =====
 ROLE_KEYWORDS = {
     "ceo": ["ceo", "chief executive", "president", "founder"],
     "cto": ["cto", "chief technology", "tech lead", "technical director"],
     "cfo": ["cfo", "chief financial", "finance director", "controller"],
     "manager": ["manager", "director", "head of", "vp", "vice president"],
     "procurement": ["procurement", "purchasing", "buyer", "sourcing"],
-    # Add more as needed
 }
 
-# Configuration - You can make this configurable via environment variables
 CRITICAL_TRIGGERS = {
-    # ⭐ RED ALERTS (Bad/Negative)
     "negative_high": [
         r"\b(end the call|not interested|waste of time|wrong solution|competitor)\b",
         r"\b(cancel|terminate|stop|abort)\b.*\b(meeting|call|demo)\b",
@@ -2350,7 +2340,6 @@ CRITICAL_TRIGGERS = {
         r"\b(not the right fit|doesn't match|not what we need)\b",
         r"\b(concerns about|worried about|hesitant)\b"
     ],
-    # ⭐ GREEN ALERTS (Good/Positive)
     "positive_low": [
         r"\b(when do we start|how long does it take|what's the timeline)\b",
         r"\b(more information|additional details|want to know more)\b",
@@ -2359,15 +2348,12 @@ CRITICAL_TRIGGERS = {
     ]
 }
 
-# 🔧 FIXED: Buying Signal Patterns
 BUYING_SIGNAL_PATTERNS = {
     "pricing": {
         "patterns": [
             r"\b(pricing for \d+|cost for \d+ users|price for \d+ licenses)\b",
             r"\b(what would it cost|how much for|pricing structure)\b",
             r"\b(budget allocation|budget planning|cost breakdown)\b",
-            r"\b(what does it cost|how much does it cost|pricing options)\b",
-            r"\b(cost per user|monthly cost|annual cost|subscription cost)\b"
         ],
         "points": 15
     },
@@ -2376,8 +2362,6 @@ BUYING_SIGNAL_PATTERNS = {
             r"\b(implementation timeline|rollout schedule|go live date)\b",
             r"\b(when can we start|start date|launch timeline)\b",
             r"\b(how quickly|how fast|how soon)\b.*\b(implement|deploy|launch)\b",
-            r"\b(timeline for|timeframe|schedule for implementation)\b",
-            r"\b(how long does it take|implementation time|setup time)\b"
         ],
         "points": 20
     },
@@ -2386,8 +2370,6 @@ BUYING_SIGNAL_PATTERNS = {
             r"\b(next steps|move forward|proceed with|ready to)\b",
             r"\b(sign the contract|close the deal|finalize)\b",
             r"\b(approve|approval|sign off|green light)\b",
-            r"\b(make a decision|decide|decision time)\b",
-            r"\b(let's do it|let's go ahead|sounds good)\b"
         ],
         "points": 25
     },
@@ -2396,8 +2378,6 @@ BUYING_SIGNAL_PATTERNS = {
             r"\b(love this feature|exactly what we need|perfect solution)\b",
             r"\b(this solves|addresses our|meets our needs)\b",
             r"\b(integration capabilities|API access|customization)\b",
-            r"\b(this is great|this works well|impressive)\b",
-            r"\b(feature set|functionality|capabilities)\b"
         ],
         "points": 10
     },
@@ -2406,15 +2386,41 @@ BUYING_SIGNAL_PATTERNS = {
             r"\b(add more users|expand to team|scale up)\b",
             r"\b(enterprise plan|additional licenses|more seats)\b",
             r"\b(team size|number of users|user count)\b",
-            r"\b(company wide|organization wide|all departments)\b"
         ],
         "points": 18
     }
 }
 
-# 🆕 IMPROVED: MEDPIC Detection Patterns
+POSITIVE_WORDS = [
+    "excellent", "perfect", "amazing", "love", "great", "fantastic", "wonderful",
+    "exactly", "definitely", "absolutely", "yes", "agree", "correct", "right",
+    "good", "nice", "awesome", "outstanding", "impressive", "solid", "strong"
+]
 
-# 🆕 LLM-based MEDPIC Detection Configuration
+NEGATIVE_WORDS = [
+    "terrible", "awful", "hate", "horrible", "bad", "wrong", "no", "never",
+    "impossible", "difficult", "problem", "issue", "concern", "worry", "doubt",
+    "confused", "unclear", "complicated", "expensive", "costly", "slow"
+]
+
+ALERT_SUGGESTIONS = {
+    "negative_high": [
+        "💡 **Pause and Listen**: Let them express their concerns fully before responding",
+        "🔄 **Redirect Focus**: Ask what specific aspects aren't working for them",
+        "🤝 **Find Common Ground**: Identify shared goals or pain points",
+    ],
+    "negative_medium": [
+        "💰 **Address Budget**: Present ROI calculations and payment options",
+        "👥 **Involve Decision Makers**: Ask who else should be part of the conversation",
+        "📊 **Show Value**: Provide case studies and success stories",
+    ],
+    "positive_low": [
+        "🚀 **Seize Momentum**: Provide detailed implementation timeline",
+        "📋 **Share Resources**: Send relevant documentation and materials",
+        "📅 **Schedule Next Steps**: Book follow-up meetings or demos",
+    ]
+}
+
 MEDPIC_CONTEXT_CACHE = {}  # Cache recent analyses
 MEDPIC_LAST_ANALYSIS = {}  # Track last analysis time per meeting
 
@@ -2495,61 +2501,128 @@ MEDPIC_PATTERNS = {
     }
 }
 
-POSITIVE_WORDS = [
-    "excellent", "perfect", "amazing", "love", "great", "fantastic", "wonderful",
-    "exactly", "definitely", "absolutely", "yes", "agree", "correct", "right",
-    "good", "nice", "awesome", "outstanding", "impressive", "solid", "strong"
-]
 
-NEGATIVE_WORDS = [
-    "terrible", "awful", "hate", "horrible", "bad", "wrong", "no", "never",
-    "impossible", "difficult", "problem", "issue", "concern", "worry", "doubt",
-    "confused", "unclear", "complicated", "expensive", "costly", "slow"
-]
+# ===== REAL TRANSCRIPT FETCHING =====
+async def fetch_real_transcript(platform: str, meeting_id: str) -> Optional[Transcript]:
+    """Fetch real transcript data from Vexa API or main backend"""
+    
+    # Try fetching from main backend first (includes auth headers)
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            if platform == "hotmic":
+                response = await client.get(f"{MAIN_BACKEND_URL}/hotmic/transcript/{meeting_id}")
+            else:
+                response = await client.get(f"{MAIN_BACKEND_URL}/transcripts/{platform}/{meeting_id}")
+            
+            if response.status_code == 200:
+                data = response.json()
+                
+                # Fix segments that don't have IDs or created_at
+                if 'segments' in data:
+                    for i, segment in enumerate(data['segments']):
+                        if 'id' not in segment or segment['id'] is None:
+                            segment['id'] = i + 1
+                        if 'created_at' not in segment or segment['created_at'] is None:
+                            segment['created_at'] = segment.get('absolute_start_time', '')
+                
+                logger.info(f"Successfully fetched {len(data.get('segments', []))} segments from main backend")
+                return Transcript(**data)
+            else:
+                logger.warning(f"Main backend returned {response.status_code} for {platform}/{meeting_id}")
+                
+    except Exception as e:
+        logger.error(f"Error fetching from main backend: {e}")
+    
+    # Fallback: Try direct Vexa API if we have the key
+    if VEXA_API_KEY and platform != "hotmic":
+        try:
+            headers = {
+                "X-API-Key": VEXA_API_KEY,
+                "Content-Type": "application/json"
+            }
+            
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.get(
+                    f"{VEXA_API_BASE_URL}/transcripts/{platform}/{meeting_id}",
+                    headers=headers
+                )
+                
+                if response.status_code == 200:
+                    data = response.json()
+                    
+                    # Fix segments
+                    if 'segments' in data:
+                        for i, segment in enumerate(data['segments']):
+                            if 'id' not in segment or segment['id'] is None:
+                                segment['id'] = i + 1
+                            if 'created_at' not in segment or segment['created_at'] is None:
+                                segment['created_at'] = segment.get('absolute_start_time', '')
+                    
+                    logger.info(f"Successfully fetched {len(data.get('segments', []))} segments from Vexa API")
+                    return Transcript(**data)
+                    
+        except Exception as e:
+            logger.error(f"Error fetching from Vexa API: {e}")
+    
+    return None
 
-ALERT_SUGGESTIONS = {
-    "negative_high": [
-        "💡 **Pause and Listen**: Let them express their concerns fully before responding",
-        "🔄 **Redirect Focus**: Ask what specific aspects aren't working for them",
-        "🤝 **Find Common Ground**: Identify shared goals or pain points",
-        "⏰ **Schedule Follow-up**: Suggest continuing the conversation when they're ready"
-    ],
-    "negative_medium": [
-        "💰 **Address Budget**: Present ROI calculations and payment options",
-        "👥 **Involve Decision Makers**: Ask who else should be part of the conversation",
-        "📊 **Show Value**: Provide case studies and success stories",
-        "🎯 **Customize Solution**: Adjust the proposal to fit their specific needs"
-    ],
-    "positive_low": [
-        "🚀 **Seize Momentum**: Provide detailed implementation timeline",
-        "📋 **Share Resources**: Send relevant documentation and materials",
-        "📅 **Schedule Next Steps**: Book follow-up meetings or demos",
-        "🎯 **Close on Interest**: Ask for specific commitments or next actions"
-    ]
-}
+async def query_groq(messages: List[dict]) -> str:
+    """Query Groq API with fallback"""
+    if not GROQ_API_KEY:
+        logger.warning("No Groq API key, using fallback response")
+        return "Fallback analysis due to missing API configuration"
+    
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post(
+                GROQ_API_URL,
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                json={
+                    "model": GROQ_MODEL,
+                    "messages": messages,
+                    "temperature": 0.2,
+                    "max_tokens": 800
+                }
+            )
+            response.raise_for_status()
+            return response.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        logger.error(f"Groq query failed: {e}")
+        return "Analysis unavailable due to API error"
 
+# ===== SENTIMENT ANALYZER CLASS =====
 class SentimentAnalyzer:
     def __init__(self):
         self.alert_counter = 0
-        self.objection_counter = 0
-        self.segment_id_counter = 0
         self.recent_alerts = []
-        self.participant_history = {}  # Track participant data over time
-        self.medpic_qna_tracker = {}  # Track Q&A for MEDPIC
-        
+        self.persistent_medpic_data = {}
+
     def _is_duplicate_alert(self, phrase: str, speaker: str, timestamp: str) -> bool:
         """Check if similar alert was sent in the past 3 minutes"""
         try:
-            current_time = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+            if 'Z' in timestamp:
+                timestamp_clean = timestamp.replace('Z', '')
+            else:
+                timestamp_clean = timestamp
+            
+            current_time = datetime.fromisoformat(timestamp_clean.split('+')[0])
             three_minutes_ago = current_time - timedelta(minutes=3)
             
-            # Clean up old alerts (older than 3 minutes)
-            self.recent_alerts = [
-                alert for alert in self.recent_alerts 
-                if datetime.fromisoformat(alert['timestamp'].replace('Z', '+00:00')) > three_minutes_ago
-            ]
+            filtered_alerts = []
+            for alert in self.recent_alerts:
+                try:
+                    alert_timestamp = alert['timestamp']
+                    if 'Z' in alert_timestamp:
+                        alert_timestamp = alert_timestamp.replace('Z', '')
+                    alert_time = datetime.fromisoformat(alert_timestamp.split('+')[0])
+                    
+                    if alert_time > three_minutes_ago:
+                        filtered_alerts.append(alert)
+                except (ValueError, KeyError):
+                    filtered_alerts.append(alert)
             
-            # Check for duplicates
+            self.recent_alerts = filtered_alerts
+            
             for recent_alert in self.recent_alerts:
                 if (recent_alert['phrase'].lower() == phrase.lower() and 
                     recent_alert['speaker'] == speaker):
@@ -2557,47 +2630,11 @@ class SentimentAnalyzer:
             
             return False
             
-        except ValueError:
-            # If timestamp parsing fails, use simple approach
+        except (ValueError, KeyError):
             return any(
                 alert['phrase'].lower() == phrase.lower() and alert['speaker'] == speaker 
-                for alert in self.recent_alerts[-10:]  # Check last 10 alerts as fallback
+                for alert in self.recent_alerts[-10:]
             )
-        
-    async def get_transcript_data(self, platform: str, meeting_id: str) -> Transcript:
-        """Fetch transcript data from the existing endpoint"""
-        try:
-            # Get the API key from environment variables
-            api_key = os.getenv("VEXA_API_KEY")
-            if not api_key:
-                logger.error("VEXA_API_KEY environment variable not set.")
-                raise HTTPException(status_code=500, detail="API key is not configured on the server.")
-
-            headers = {
-                "X-API-Key": 'cJ9iqEY7H1VXrprR2y3N5P9nY9c0lDvzbqBFJRfr'  # <-- Add the authentication header
-            }
-            async with httpx.AsyncClient() as client:
-                response = await client.get(f"https://sales-assistant-service-822359826336.asia-south1.run.app/vexa/transcripts/{platform}/{meeting_id}",
-                headers=headers)
-
-                if response.status_code == 200:
-                    data = response.json()
-                    
-                    # ⭐ Fix segments that don't have IDs or created_at
-                    if 'segments' in data:
-                        for i, segment in enumerate(data['segments']):
-                            if 'id' not in segment or segment['id'] is None:
-                                segment['id'] = i + 1  # Auto-generate ID
-                            if 'created_at' not in segment or segment['created_at'] is None:
-                                segment['created_at'] = segment.get('absolute_start_time', '')
-                    
-                    return Transcript(**data)
-                else:
-                    logger.error(f"Failed to fetch transcript: {response.status_code}")
-                    raise HTTPException(status_code=response.status_code, detail="Failed to fetch transcript")
-        except Exception as e:
-            logger.error(f"Error fetching transcript: {str(e)}")
-            raise HTTPException(status_code=500, detail=f"Error fetching transcript: {str(e)}")
 
     def analyze_critical_alerts(self, segments: List[TranscriptSegment]) -> List[CriticalAlert]:
         """Analyze transcript for critical alert triggers"""
@@ -2606,7 +2643,6 @@ class SentimentAnalyzer:
         for segment in segments:
             text = segment.text.lower()
             
-            # Skip AI bot messages
             if segment.speaker and 'spiked' in segment.speaker.lower():
                 continue
                 
@@ -2618,25 +2654,17 @@ class SentimentAnalyzer:
                         speaker = segment.speaker or "Unknown"
                         timestamp = segment.absolute_start_time
                         
-                        # 🆕 NEW: Check for duplicate alerts in past 3 minutes
                         if self._is_duplicate_alert(phrase, speaker, timestamp):
-                            logger.info(f"Skipping duplicate alert: '{phrase}' from {speaker}")
                             continue
                         
                         self.alert_counter += 1
                         
-                        # Determine alert type and get suggestion
-                        if "negative" in severity:
-                            alert_type = "negative"
-                        else:
-                            alert_type = "positive"
+                        alert_type = "negative" if "negative" in severity else "positive"
                         
-                        # Get random suggestion for this severity level
                         import random
                         suggestions = ALERT_SUGGESTIONS.get(severity, ["Consider your response carefully"])
                         suggestion = random.choice(suggestions)
                         
-                        # Get context (surrounding text)
                         start_idx = max(0, match.start() - 50)
                         end_idx = min(len(text), match.end() + 50)
                         context = text[start_idx:end_idx]
@@ -2649,30 +2677,20 @@ class SentimentAnalyzer:
                             alert_type=alert_type,
                             context=context,
                             speaker=speaker,
-                            suggestion=suggestion  # 🆕 NEW: Suggestion now included directly
+                            suggestion=suggestion
                         )
                         alerts.append(alert)
                         
-                        # 🆕 NEW: Add to recent alerts tracking
                         self.recent_alerts.append({
                             'phrase': phrase,
                             'speaker': speaker,
                             'timestamp': timestamp
                         })
         
-        # Remove duplicates and sort by timestamp
-        unique_alerts = []
-        seen_phrases = set()
-        for alert in alerts:
-            key = f"{alert.phrase}_{alert.timestamp}_{alert.speaker}"
-            if key not in seen_phrases:
-                seen_phrases.add(key)
-                unique_alerts.append(alert)
-                
-        return sorted(unique_alerts, key=lambda x: x.timestamp, reverse=True)
+        return sorted(alerts, key=lambda x: x.timestamp, reverse=True)
 
     def analyze_buying_signals(self, segments: List[TranscriptSegment]) -> Dict[str, Any]:
-        """🔧 FIXED: Analyze transcript for buying signals"""
+        """Analyze transcript for buying signals"""
         signals = []
         signals_by_type = defaultdict(int)
         total_score = 0
@@ -2680,7 +2698,6 @@ class SentimentAnalyzer:
         for segment in segments:
             text = segment.text.lower()
             
-            # Skip AI bot messages
             if segment.speaker and 'spiked' in segment.speaker.lower():
                 continue
                 
@@ -2688,10 +2705,9 @@ class SentimentAnalyzer:
                 for pattern in config["patterns"]:
                     matches = re.finditer(pattern, text, re.IGNORECASE)
                     for match in matches:
-                        confidence = 0.8  # Base confidence
+                        confidence = 0.8
                         
-                        # Increase confidence if multiple buying signals in same segment
-                        buying_signal_words = ['pricing', 'timeline', 'next steps', 'implement', 'start', 'cost', 'when', 'how much']
+                        buying_signal_words = ['pricing', 'timeline', 'next steps', 'implement', 'start', 'cost']
                         matching_words = sum(1 for word in buying_signal_words if word in text)
                         if matching_words > 1:
                             confidence = min(0.95, confidence + 0.1)
@@ -2708,16 +2724,31 @@ class SentimentAnalyzer:
                         signals_by_type[signal_type] += config["points"]
                         total_score += config["points"]
         
-        # ⭐ FIX: Use timezone-aware datetime
-        now = datetime.now(timezone.utc)
+        now = datetime.now()
         last_10_min = now - timedelta(minutes=10)
         prev_10_min = now - timedelta(minutes=20)
         
-        try:
-            recent_signals = [s for s in signals if datetime.fromisoformat(s.timestamp.replace('Z', '+00:00')) > last_10_min]
-            previous_signals = [s for s in signals if prev_10_min < datetime.fromisoformat(s.timestamp.replace('Z', '+00:00')) <= last_10_min]
-        except ValueError:
-            # Fallback if timestamp parsing fails
+        recent_signals = []
+        previous_signals = []
+        
+        for signal in signals:
+            try:
+                if 'Z' in signal.timestamp:
+                    timestamp_str = signal.timestamp.replace('Z', '')
+                else:
+                    timestamp_str = signal.timestamp
+                
+                signal_time = datetime.fromisoformat(timestamp_str.split('+')[0].split('T')[0] + 'T' + timestamp_str.split('T')[1].split('+')[0])
+                
+                if signal_time > last_10_min:
+                    recent_signals.append(signal)
+                elif prev_10_min < signal_time <= last_10_min:
+                    previous_signals.append(signal)
+                    
+            except (ValueError, IndexError):
+                continue
+        
+        if not recent_signals and not previous_signals and signals:
             recent_signals = signals[-5:] if len(signals) > 5 else signals
             previous_signals = signals[-10:-5] if len(signals) > 10 else []
         
@@ -2733,7 +2764,7 @@ class SentimentAnalyzer:
             "total_score": total_score,
             "signals_by_type": dict(signals_by_type),
             "trend": trend,
-            "recent_signals": [s.dict() for s in signals[-5:]],  # Last 5 signals
+            "recent_signals": [s.dict() for s in signals[-5:]],
             "signal_count": len(signals)
         }
 
@@ -2743,8 +2774,6 @@ class SentimentAnalyzer:
             return "Unknown"
         
         speaker_lower = speaker.lower()
-        
-        # Check for role keywords in speaker name or their speech
         speaker_segments = [s for s in segments if s.speaker == speaker]
         combined_text = " ".join([s.text.lower() for s in speaker_segments])
         
@@ -2754,8 +2783,7 @@ class SentimentAnalyzer:
             if any(keyword in combined_text for keyword in keywords):
                 return role.upper()
         
-        # Default role detection based on speech patterns
-        if len(speaker_segments) > 20:  # Very active speaker
+        if len(speaker_segments) > 20:
             return "DECISION_MAKER"
         elif any(word in combined_text for word in ["technical", "integration", "system", "api"]):
             return "TECHNICAL"
@@ -2777,7 +2805,6 @@ class SentimentAnalyzer:
                 "dominant_sentiment": "neutral"
             }
         
-        # Calculate sentiment metrics
         buying_signals = 0
         concerns = []
         sentiment_score = 0
@@ -2785,13 +2812,11 @@ class SentimentAnalyzer:
         for segment in speaker_segments:
             text = segment.text.lower()
             
-            # Check for buying signals
             for signal_type, config in BUYING_SIGNAL_PATTERNS.items():
                 for pattern in config["patterns"]:
                     if re.search(pattern, text, re.IGNORECASE):
                         buying_signals += 1
             
-            # Check for concerns/objections (using negative triggers)
             for severity, patterns in CRITICAL_TRIGGERS.items():
                 if "negative" in severity:
                     for pattern in patterns:
@@ -2799,12 +2824,10 @@ class SentimentAnalyzer:
                         for match in matches:
                             concerns.append(match)
             
-            # Simple sentiment scoring
             positive_words = sum(1 for word in POSITIVE_WORDS if word in text)
             negative_words = sum(1 for word in NEGATIVE_WORDS if word in text)
             sentiment_score += (positive_words - negative_words)
         
-        # Determine dominant sentiment
         if sentiment_score > 2:
             dominant_sentiment = "positive"
         elif sentiment_score < -2:
@@ -2815,37 +2838,73 @@ class SentimentAnalyzer:
         return {
             "sentiment_score": sentiment_score,
             "buying_signals": buying_signals,
-            "concerns": list(set(concerns))[:3],  # Top 3 unique concerns
+            "concerns": list(set(concerns))[:3],
             "last_activity": speaker_segments[-1].absolute_start_time if speaker_segments else "",
             "dominant_sentiment": dominant_sentiment
         }
 
+    def analyze_engagement_scores(self, segments: List[TranscriptSegment]) -> List[ParticipantEngagement]:
+        """Analyze speaking time percentage for each participant"""
+        if not segments:
+            return []
+        
+        speaker_stats = defaultdict(lambda: {
+            'total_time': 0.0,
+            'word_count': 0,
+            'segment_count': 0
+        })
+        
+        total_meeting_time = 0.0
+        
+        for segment in segments:
+            if segment.speaker and 'spiked' in segment.speaker.lower():
+                continue
+                
+            speaker = segment.speaker or "Unknown"
+            segment_duration = segment.end - segment.start
+            word_count = len(segment.text.split())
+            
+            speaker_stats[speaker]['total_time'] += segment_duration
+            speaker_stats[speaker]['word_count'] += word_count
+            speaker_stats[speaker]['segment_count'] += 1
+            total_meeting_time += segment_duration
+        
+        engagement_scores = []
+        for speaker, stats in speaker_stats.items():
+            if total_meeting_time > 0:
+                speaking_percentage = (stats['total_time'] / total_meeting_time) * 100
+            else:
+                speaking_percentage = 0.0
+                
+            engagement = ParticipantEngagement(
+                speaker=speaker,
+                speaking_time_seconds=round(stats['total_time'], 2),
+                speaking_percentage=round(speaking_percentage, 1),
+                total_words=stats['word_count'],
+                segment_count=stats['segment_count']
+            )
+            engagement_scores.append(engagement)
+        
+        return sorted(engagement_scores, key=lambda x: x.speaking_percentage, reverse=True)
+
     def analyze_participant_cards(self, segments: List[TranscriptSegment]) -> List[ParticipantCard]:
         """Generate participant status cards"""
-        # Get engagement scores first
         engagement_scores = self.analyze_engagement_scores(segments)
-        
         participant_cards = []
         
         for engagement in engagement_scores:
             speaker = engagement.speaker
             
-            # Skip AI bot
             if 'spiked' in speaker.lower():
                 continue
             
-            # Detect role
             role = self.detect_participant_role(speaker, segments)
-            
-            # Analyze sentiment
             sentiment_data = self.analyze_participant_sentiment(speaker, segments)
             
-            # Determine status and color
             concerns_count = len(sentiment_data["concerns"])
             buying_signals_count = sentiment_data["buying_signals"]
             speaking_percentage = engagement.speaking_percentage
             
-            # Status logic
             if buying_signals_count >= 2 and concerns_count == 0 and speaking_percentage > 15:
                 status = "champion"
                 status_color = "green"
@@ -2882,7 +2941,6 @@ class SentimentAnalyzer:
             
             participant_cards.append(participant_card)
         
-        # Sort by risk level (red first, then yellow, then green)
         color_priority = {"red": 0, "yellow": 1, "green": 2}
         participant_cards.sort(key=lambda x: color_priority.get(x.status_color, 3))
         
@@ -2900,16 +2958,13 @@ class SentimentAnalyzer:
                 trend="stable"
             )
         
-        # Calculate health metrics
         risk_factors = []
         positive_indicators = []
-        score = 50.0  # Start neutral
+        score = 50.0
         
-        # Analyze participant distribution
         red_participants = [p for p in participant_cards if p.status_color == "red"]
         green_participants = [p for p in participant_cards if p.status_color == "green"]
         
-        # Risk factors
         if len(red_participants) > len(green_participants):
             risk_factors.append("More skeptical than positive participants")
             score -= 15
@@ -2923,13 +2978,11 @@ class SentimentAnalyzer:
             risk_factors.append(f"{total_concerns} concerns raised")
             score -= 10
         
-        # Check for decision maker engagement
         decision_makers = [p for p in participant_cards if p.role in ["CEO", "DECISION_MAKER", "MANAGER"]]
         if decision_makers and all(p.speaking_percentage < 15 for p in decision_makers):
             risk_factors.append("Decision makers not actively participating")
             score -= 20
         
-        # Positive indicators
         if len(green_participants) > 1:
             positive_indicators.append("Multiple champions identified")
             score += 15
@@ -2943,7 +2996,6 @@ class SentimentAnalyzer:
             positive_indicators.append("Champions are actively engaged")
             score += 10
         
-        # Determine health status
         if score >= 70:
             health_status = "healthy"
             recommendation = "Deal progressing well - maintain momentum"
@@ -2954,7 +3006,6 @@ class SentimentAnalyzer:
             health_status = "critical"
             recommendation = "Deal at risk - immediate intervention needed"
         
-        # Simple trend calculation (would be more sophisticated with historical data)
         recent_segments = segments[-10:] if len(segments) > 10 else segments
         recent_positive = sum(1 for s in recent_segments if any(word in s.text.lower() for word in POSITIVE_WORDS))
         recent_negative = sum(1 for s in recent_segments if any(word in s.text.lower() for word in NEGATIVE_WORDS))
@@ -2975,182 +3026,121 @@ class SentimentAnalyzer:
             trend=trend
         )
 
-    # 🆕 NEW: Engagement Score Analysis
-    def analyze_engagement_scores(self, segments: List[TranscriptSegment]) -> List[ParticipantEngagement]:
-        """Analyze speaking time percentage for each participant"""
+    async def analyze_medpic_progress(self, segments: List[TranscriptSegment], meeting_id: str = "unknown") -> MedpicProgress:
+        """Enhanced MEDPIC analysis with LLM"""
         if not segments:
-            return []
+            return MedpicProgress()
         
-        speaker_stats = defaultdict(lambda: {
-            'total_time': 0.0,
-            'word_count': 0,
-            'segment_count': 0
-        })
+        # Build conversation for LLM analysis
+        meaningful_segments = [
+            s for s in segments 
+            if s.speaker and 'spiked' not in s.speaker.lower() and len(s.text.strip()) > 10
+        ]
         
-        total_meeting_time = 0.0
-        
-        for segment in segments:
-            # Skip AI bot messages
-            if segment.speaker and 'spiked' in segment.speaker.lower():
-                continue
-                
-            speaker = segment.speaker or "Unknown"
-            segment_duration = segment.end - segment.start
-            word_count = len(segment.text.split())
-            
-            speaker_stats[speaker]['total_time'] += segment_duration
-            speaker_stats[speaker]['word_count'] += word_count
-            speaker_stats[speaker]['segment_count'] += 1
-            total_meeting_time += segment_duration
-        
-        # Calculate percentages
-        engagement_scores = []
-        for speaker, stats in speaker_stats.items():
-            if total_meeting_time > 0:
-                speaking_percentage = (stats['total_time'] / total_meeting_time) * 100
-            else:
-                speaking_percentage = 0.0
-                
-            engagement = ParticipantEngagement(
-                speaker=speaker,
-                speaking_time_seconds=round(stats['total_time'], 2),
-                speaking_percentage=round(speaking_percentage, 1),
-                total_words=stats['word_count'],
-                segment_count=stats['segment_count']
-            )
-            engagement_scores.append(engagement)
-        
-        # Sort by speaking percentage (highest first)
-        return sorted(engagement_scores, key=lambda x: x.speaking_percentage, reverse=True)
+        if not meaningful_segments:
+            return MedpicProgress()
 
-    async def _analyze_medpic_with_llm(self, segments: List[TranscriptSegment], meeting_id: str) -> Dict[str, Any]:
-        """Use LLM to analyze MEDPIC progress from conversation context"""
+        conversation = "\n".join([
+            f"[{i}] {s.speaker}: {s.text}" 
+            for i, s in enumerate(meaningful_segments[:50])  # Limit for API
+        ])
+        
+        system_prompt = """Analyze this sales conversation for MEDPIC qualification progress.
+
+MEDPIC Categories:
+- METRICS: ROI, KPIs, success metrics, cost savings
+- ECONOMIC_BUYER: Budget authority, decision maker
+- DECISION_CRITERIA: Requirements, evaluation criteria
+- DECISION_PROCESS: Timeline, approval steps
+- IDENTIFY_PAIN: Current problems, challenges
+- CHAMPION: Internal advocate, supporter
+
+Return JSON format:
+{
+  "metrics": {"discussed": true/false, "qna_pairs": [{"question": "...", "answer": "...", "segment_range": [0, 2]}]},
+  "economic_buyer": {"discussed": true/false, "qna_pairs": [...]},
+  "decision_criteria": {"discussed": true/false, "qna_pairs": [...]},
+  "decision_process": {"discussed": true/false, "qna_pairs": [...]},
+  "identify_pain": {"discussed": true/false, "qna_pairs": [...]},
+  "champion": {"discussed": true/false, "qna_pairs": [...]}
+}"""
+
         try:
-            # Build conversation context (last 15 meaningful segments)
-            meaningful_segments = [
-                s for s in segments[-15:] 
-                if s.speaker and 'spiked' not in s.speaker.lower() and len(s.text.strip()) > 10
-            ]
-            
-            if not meaningful_segments:
-                return {"medpic_results": {}, "qna_data": {}}
-            
-            # Create conversation context
-            conversation = "\n".join([
-                f"{s.speaker}: {s.text}" 
-                for s in meaningful_segments
-            ])
-            
-            # Check cache first (avoid re-analyzing same content)
-            conversation_hash = hash(conversation)
-            if (meeting_id in MEDPIC_CONTEXT_CACHE and 
-                MEDPIC_CONTEXT_CACHE[meeting_id]["hash"] == conversation_hash):
-                logger.info(f"Using cached MEDPIC analysis for {meeting_id}")
-                return MEDPIC_CONTEXT_CACHE[meeting_id]["results"]
-            
-            # LLM Prompt for MEDPIC Analysis
-            system_prompt = """You are a sales conversation analyst. Analyze this conversation for MEDPIC qualification framework progress.
-
-    MEDPIC Categories:
-    - METRICS: Discussion of measurable outcomes, ROI, KPIs, success metrics, cost savings, revenue impact
-    - ECONOMIC_BUYER: Identification of budget authority, decision maker, person who approves spending
-    - DECISION_CRITERIA: Requirements, must-haves, evaluation criteria, technical specifications
-    - DECISION_PROCESS: Timeline, approval steps, evaluation process, next steps, implementation phases
-    - IDENTIFY_PAIN: Current problems, pain points, challenges, inefficiencies, what's not working
-    - CHAMPION: Internal advocate, supporter, someone excited about the solution
-
-    For each category, determine:
-    1. If there was meaningful discussion (true/false)
-    2. If there was a question-answer pair, extract the key question and answer
-
-    Return ONLY this JSON format:
-    {
-    "metrics": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
-    "economic_buyer": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
-    "decision_criteria": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
-    "decision_process": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
-    "identify_pain": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"},
-    "champion": {"discussed": true/false, "question": "key question or null", "answer": "key answer or null"}
-    }"""
-
-            prompt = f"Analyze this sales conversation for MEDPIC progress:\n\n{conversation}"
-            
-            # Use your existing Groq LLM call
             messages = [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt}
+                {"role": "user", "content": f"Analyze this conversation:\n\n{conversation}"}
             ]
             
             raw_response = await query_groq(messages)
             
-            # Parse LLM response
-            try:
-                # Extract JSON from response
-                json_match = re.search(r'\{.*\}', raw_response, re.DOTALL)
-                if json_match:
-                    llm_results = json.loads(json_match.group())
-                else:
-                    raise ValueError("No JSON found in LLM response")
+            json_match = re.search(r'\{.*\}', raw_response, re.DOTALL)
+            if json_match:
+                medpic_data = json.loads(json_match.group())
+            else:
+                medpic_data = {}
                 
-                # Cache the results
-                MEDPIC_CONTEXT_CACHE[meeting_id] = {
-                    "hash": conversation_hash,
-                    "results": {"medpic_results": llm_results, "qna_data": llm_results},
-                    "timestamp": datetime.now().isoformat()
-                }
-                
-                logger.info(f"LLM MEDPIC analysis completed for {meeting_id}")
-                return {"medpic_results": llm_results, "qna_data": llm_results}
-                
-            except (json.JSONDecodeError, ValueError) as e:
-                logger.error(f"Failed to parse LLM MEDPIC response: {e}")
-                return {"medpic_results": {}, "qna_data": {}}
-                
-        except Exception as e:
-            logger.error(f"LLM MEDPIC analysis error: {e}")
-            return {"medpic_results": {}, "qna_data": {}}
-
-    async def analyze_medpic_progress(self, segments: List[TranscriptSegment], meeting_id: str = "unknown") -> MedpicProgress:
-        """🆕 NEW: LLM-based MEDPIC analysis"""
-        if not segments:
-            return MedpicProgress(
-                metrics=False, economic_buyer=False, decision_criteria=False,
-                decision_process=False, identify_pain=False, champion=False
+        except (json.JSONDecodeError, Exception) as e:
+            logger.error(f"MEDPIC analysis error: {e}")
+            medpic_data = {}
+        
+        total_duration = sum(segment.end - segment.start for segment in segments)
+        progress = MedpicProgress(total_meeting_duration=total_duration)
+        
+        for category_name in ["metrics", "economic_buyer", "decision_criteria", "decision_process", "identify_pain", "champion"]:
+            category_data = medpic_data.get(category_name, {})
+            
+            category = MedpicCategory(
+                discussed=category_data.get("discussed", False),
+                percentage_of_meeting=10.0 if category_data.get("discussed", False) else 0.0,
+                total_discussion_seconds=total_duration * 0.1 if category_data.get("discussed", False) else 0.0,
+                total_qna_count=len(category_data.get("qna_pairs", []))
             )
-        
-        # Use LLM for analysis
-        llm_results = await self._analyze_medpic_with_llm(segments, meeting_id)
-        medpic_data = llm_results.get("medpic_results", {})
-        qna_data = llm_results.get("qna_data", {})
-        
-        # Build MedpicProgress response
-        progress = MedpicProgress(
-            metrics=medpic_data.get("metrics", {}).get("discussed", False),
-            economic_buyer=medpic_data.get("economic_buyer", {}).get("discussed", False),
-            decision_criteria=medpic_data.get("decision_criteria", {}).get("discussed", False),
-            decision_process=medpic_data.get("decision_process", {}).get("discussed", False),
-            identify_pain=medpic_data.get("identify_pain", {}).get("discussed", False),
-            champion=medpic_data.get("champion", {}).get("discussed", False)
-        )
-        
-        # Add Q&A data if available
-        for category in ["metrics", "economic_buyer", "decision_criteria", "decision_process", "identify_pain", "champion"]:
-            category_data = qna_data.get(category, {})
-            if category_data.get("question") and category_data.get("answer"):
+            
+            qna_pairs = category_data.get("qna_pairs", [])
+            for qna_data in qna_pairs:
                 qna = MedpicQnA(
-                    question=category_data["question"][:200],
-                    answer=category_data["answer"][:200], 
+                    question=qna_data.get("question", "")[:200],
+                    answer=qna_data.get("answer", "")[:200],
                     timestamp=segments[-1].absolute_start_time if segments else "",
-                    speakers=["Client", "Sales Rep"]
+                    speakers=["Client", "Sales Rep"],
+                    duration_seconds=30.0,
+                    segment_start=qna_data.get("segment_range", [0, 0])[0],
+                    segment_end=qna_data.get("segment_range", [0, 0])[1]
                 )
-                setattr(progress, f"{category}_qna", qna)
+                category.qna_list.append(qna)
+            
+            if category.qna_list:
+                category.current_qna_index = len(category.qna_list) - 1
+            
+            setattr(progress, category_name, category)
         
         return progress
+
+    async def analyze_full_sentiment(self, segments: List[TranscriptSegment], meeting_id: str) -> SentimentAnalysisResponse:
+        """Run complete sentiment analysis"""
+        critical_alerts = self.analyze_critical_alerts(segments)
+        buying_signals = self.analyze_buying_signals(segments)
+        participant_cards = self.analyze_participant_cards(segments)
+        conversation_health = self.analyze_conversation_health(segments, participant_cards)
+        engagement_scores = self.analyze_engagement_scores(segments)
+        medpic_progress = await self.analyze_medpic_progress(segments, meeting_id)
+        
+        return SentimentAnalysisResponse(
+            critical_alerts=critical_alerts,
+            buying_signals=buying_signals,
+            participant_cards=participant_cards,
+            conversation_health=conversation_health,
+            engagement_scores=engagement_scores,
+            medpic_progress=medpic_progress,
+            last_updated=datetime.now().isoformat()
+        )
 
 
 # Initialize analyzer
 analyzer = SentimentAnalyzer()
 acknowledged_alerts = set()
+
+# ===== API ENDPOINTS =====
 
 @app.get("/sentiment/analysis/{platform}/{meeting_id}", response_model=SentimentAnalysisResponse, tags=["Sentiment Analysis"])
 async def get_sentiment_analysis(platform: str, meeting_id: str):
@@ -3215,49 +3205,124 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
         logger.error(f"Error in sentiment analysis: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Internal error: {str(e)}")
 
-# 🆕 NEW INDIVIDUAL ENDPOINTS
-@app.get("/sentiment/participants/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+
+@app.post("/sentiment/medpic/{platform}/{meeting_id}/navigate/{category}/{direction}")
+async def navigate_medpic_qna(platform: str, meeting_id: str, category: str, direction: str):
+    """Navigate through MEDPIC Q&A pairs"""
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"message": f"No transcript data found for {platform}/{meeting_id}", "current_index": 0}
+        
+    medpic_progress = await analyzer.analyze_medpic_progress(transcript_data.segments, meeting_id)
+    
+    if not hasattr(medpic_progress, category):
+        raise HTTPException(status_code=404, detail=f"Category {category} not found")
+    
+    category_data = getattr(medpic_progress, category)
+    
+    if not category_data.qna_list:
+        return {"message": f"No Q&A pairs found for {category}", "current_index": 0}
+    
+    current_index = category_data.current_qna_index
+    total_count = len(category_data.qna_list)
+    
+    if direction == "next" and current_index < total_count - 1:
+        new_index = current_index + 1
+    elif direction == "prev" and current_index > 0:
+        new_index = current_index - 1
+    else:
+        new_index = current_index
+    
+    category_data.current_qna_index = new_index
+    
+    return {"current_index": new_index}
+
+
+@app.get("/sentiment/medpic/{platform}/{meeting_id}/summary")
+async def get_medpic_summary(platform: str, meeting_id: str):
+    """Get MEDPIC summary"""
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"error": "No transcript data found"}
+        
+    medpic_progress = await analyzer.analyze_medpic_progress(transcript_data.segments, meeting_id)
+    
+    categories_discussed = sum(1 for cat in [
+        medpic_progress.metrics, medpic_progress.economic_buyer, medpic_progress.decision_criteria,
+        medpic_progress.decision_process, medpic_progress.identify_pain, medpic_progress.champion
+    ] if cat.discussed)
+    
+    summary = {
+        "total_categories_discussed": categories_discussed,
+        "most_discussed": medpic_progress.most_discussed_category,
+        "completion_percentage": (categories_discussed / 6) * 100,
+        "key_insights": ["Real-time sentiment analysis active"],
+        "next_steps": ["Continue monitoring live conversation"]
+    }
+    
+    return summary
+
+
+@app.get("/sentiment/participants/{platform}/{meeting_id}")
 async def get_participant_cards_only(platform: str, meeting_id: str):
     """Get only participant status cards"""
-    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"participant_cards": []}
     participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
     return {"participant_cards": participant_cards}
 
-@app.get("/sentiment/health/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+
+@app.get("/sentiment/health/{platform}/{meeting_id}")
 async def get_conversation_health_only(platform: str, meeting_id: str):
     """Get only conversation health score"""
-    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"conversation_health": ConversationHealth(
+            overall_score=50.0, health_status="neutral", risk_factors=[], 
+            positive_indicators=[], recommendation="Start the conversation", trend="stable"
+        )}
     participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
     health = analyzer.analyze_conversation_health(transcript_data.segments, participant_cards)
     return {"conversation_health": health}
 
-# Optional: Additional endpoints for individual features
-@app.get("/sentiment/alerts/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+
+@app.get("/sentiment/alerts/{platform}/{meeting_id}")
 async def get_critical_alerts_only(platform: str, meeting_id: str):
     """Get only critical alerts"""
-    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"critical_alerts": []}
     alerts = analyzer.analyze_critical_alerts(transcript_data.segments)
     return {"critical_alerts": alerts}
 
-@app.get("/sentiment/engagement/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+
+@app.get("/sentiment/engagement/{platform}/{meeting_id}")
 async def get_engagement_scores_only(platform: str, meeting_id: str):
     """Get only engagement scores"""
-    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"engagement_scores": []}
     engagement = analyzer.analyze_engagement_scores(transcript_data.segments)
     return {"engagement_scores": engagement}
 
-@app.get("/sentiment/medpic/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
+  
+@app.get("/sentiment/medpic/{platform}/{meeting_id}")
 async def get_medpic_progress_only(platform: str, meeting_id: str):
     """Get only MEDPIC progress"""
-    transcript_data = await analyzer.get_transcript_data(platform, meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"medpic_progress": MedpicProgress()}
     medpic = await analyzer.analyze_medpic_progress(transcript_data.segments, meeting_id)
     return {"medpic_progress": medpic}
 
-@app.post("/sentiment/alerts/{alert_id}/acknowledge", tags=["Sentiment Analysis"])
+
+@app.post("/sentiment/alerts/{alert_id}/acknowledge")
 async def acknowledge_alert(alert_id: str):
     """Acknowledge a critical alert"""
     acknowledged_alerts.add(alert_id)
-    return {"status": "acknowledged", "alert_id": alert_id}
+    return {"message": "Alert acknowledged", "alert_id": alert_id}
+
 
 @app.get("/sentiment/alerts/{alert_id}/suggestion", tags=["Sentiment Analysis"])
 async def get_alert_suggestion(alert_id: str):
@@ -3874,4 +3939,5 @@ async def handle_chat(request: ChatRequest):
 
         
     except Exception as e:
+
         raise HTTPException(status_code=500, detail=str(e))
