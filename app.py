@@ -1526,6 +1526,19 @@ class IdealAnswerResponse(BaseModel):
     follow_up_questions: List[str]
     sales_followups: List[str]
 
+class QuizQuestion(BaseModel):
+    question: str
+    options: List[str]
+    correct_answer: str
+    explanation: str
+    question_id: str
+
+class GenerateQuizResponse(BaseModel):
+    questions: List[QuizQuestion]
+    status: str
+    document_count: int
+    persona: str
+
 # In-memory storage
 documents_db: Dict[str, Document] = {}
 document_chunks: Dict[str, List[str]] = {}
@@ -2135,6 +2148,69 @@ Based *only* on the context above, provide a direct and concise answer to the qu
         print(f"Ask question error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error generating ideal answer: {str(e)}")
     
+@app.post("/train/generate-quiz", response_model=GenerateQuizResponse)
+async def generate_quiz_llm(request: GenerateQuestionsRequest):
+    """Generate a multiple-choice quiz using Groq LLM based on documents and persona"""
+    print(f"Generating quiz for {request.persona} with {len(request.document_filenames)} documents")
+
+    selected_content = ""
+    available_docs = []
+    for filename in request.document_filenames:
+        if filename in document_content:
+            selected_content += f"\\n\\n=== {filename} ===\\n{document_content[filename][:3000]}"
+            available_docs.append(filename)
+
+    if not selected_content:
+        raise HTTPException(status_code=400, detail="No valid documents found for quiz generation")
+
+    system_prompt = f"""You are an expert curriculum designer creating a multiple-choice quiz for a {request.persona}.
+
+    *CRITICAL RULES:*
+    1.  Create practical questions based ONLY on the provided document text.
+    2.  For each question, provide 3-4 distinct options. One option must be clearly correct.
+    3.  The other options should be plausible but incorrect distractors.
+    4.  Provide a brief explanation for why the correct answer is right.
+    5.  Ensure questions are relevant to the specified persona.
+
+    *Return ONLY a valid JSON object* with this exact structure:
+    {{
+        "questions": [
+            {{
+                "question": "What is the primary benefit of Feature X?",
+                "options": ["Benefit A", "Benefit B", "Benefit C"],
+                "correct_answer": "Benefit B",
+                "explanation": "The document states on page 2 that Feature X provides Benefit B by...",
+                "question_id": "quiz_{uuid.uuid4().hex[:8]}"
+            }}
+        ]
+    }}"""
+
+    objective_context = f"Meeting Objective: {request.objective}\\n\\n" if request.objective else ""
+    prompt = f"""{objective_context}Generate {request.max_questions} multiple-choice quiz questions for a {request.persona} based on these documents:
+
+    {selected_content}
+
+    Follow all rules in the system prompt precisely. Return only the JSON response."""
+
+    try:
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=4000)
+        quiz_data = parse_json_from_llm_response(response)
+
+        # Add unique IDs if the LLM fails to do so
+        for q in quiz_data.get("questions", []):
+            if "question_id" not in q or not q["question_id"]:
+                q["question_id"] = f"quiz_{uuid.uuid4().hex[:8]}"
+
+        return GenerateQuizResponse(
+            questions=[QuizQuestion(**q) for q in quiz_data.get("questions", [])],
+            status="success",
+            document_count=len(available_docs),
+            persona=request.persona.value,
+        )
+    except Exception as e:
+        print(f"Quiz generation error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to generate quiz.")
+
 # --- Sentiment Analysis --- #
 
 # Data Models
@@ -3628,14 +3704,15 @@ OUTPUT REQUIREMENTS (ABSOLUTE)
   3. "explanation" — concise string (1-2 sentences) explaining why you returned true or false
 - Use null (not "null") when no question.
 
-CONTEXT & RULES
-- Meeting context: a client speaking with a sales representative of Amazon Web Services (AWS).
-- Only detect questions related to AWS and AI in general.
-- Detect indirect questions that imply a need for information.
-- Detect questions posed as statements or requests.
+STRICT DETECTION RULES
+- Only detect questions explicitly mentioning **AWS, Amazon, Amazon Web Services, or related AWS technologies and services (e.g., EC2, S3, SageMaker, Bedrock, AI/ML services, etc.)**.
+- Questions about **AI in general** are also relevant, but only if they reference AWS or Amazon in the same context.
+- Ignore vague or contextless questions such as "How does that work?" or "How to turn this on?" unless the utterance explicitly ties them to AWS or Amazon services.
+- Ignore unrelated questions such as "Where is the water cooler?" or general chit-chat, even if phrased as questions.
+- Rephrase implicit questions into short, search-ready forms, but only if they are explicitly about AWS, Amazon, or related AI technologies.
 - Ignore small talk, lunch discussions, or anything non-technical.
-- Implicit questions should be rephrased to a short, search-ready question.
-- Do not detect the same question twice if already seen.
+- Detect questions posed as statements or requests, and are related to AWS, Amazon, Amazon Web Services, or related AWS technologies and services.
+- Do not duplicate detection: if a question has already been identified earlier in the conversation, ignore repeats.
 """
 
 # Request model
