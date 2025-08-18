@@ -74,7 +74,7 @@ GCS_INDEX_BLOB_NAME = "vector_store/faiss_index.bin"
 GCS_METADATA_BLOB_NAME = "vector_store/metadata.jsonl"
 GCS_SETTINGS_BLOB_NAME = "config/settings.json"
 GCS_DOCS_PREFIX = "documents/"
-BASE_URL = "https://sales-assistant-service-822359826336.asia-south1.run.app"
+BASE_URL = "https://sales-assistant-service-822359826336.us-central1.run.app"
 
 CHUNK_SIZE = 300
 OVERLAP_SIZE = 50
@@ -2510,9 +2510,9 @@ async def fetch_real_transcript(platform: str, meeting_id: str) -> Optional[Tran
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             if platform == "hotmic":
-                response = await client.get(f"{MAIN_BACKEND_URL}/hotmic/transcript/{meeting_id}")
+                response = await client.get(f"{BASE_URL}/hotmic/transcript/{meeting_id}")
             else:
-                response = await client.get(f"{MAIN_BACKEND_URL}/transcripts/{platform}/{meeting_id}")
+                response = await client.get(f"{BASE_URL}/transcripts/{platform}/{meeting_id}")
             
             if response.status_code == 200:
                 data = response.json()
