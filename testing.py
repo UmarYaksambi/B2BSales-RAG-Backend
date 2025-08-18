@@ -98,6 +98,10 @@ class CrawlRequest(BaseModel):
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
 
+class FollowupResponse(BaseModel):
+    sales_followups: List[str]
+    client_followups: List[str]
+
 
 # --- FastAPI Lifespan (Startup/Shutdown) ---
 @asynccontextmanager
@@ -141,7 +145,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Vector Store API with Supabase",
-    version="1.1.1",
+    version="1.2.1",
     lifespan=lifespan
 )
 
@@ -151,7 +155,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Sources", "X-Followups"], # 👈 --- EXPOSE BOTH HEADERS ---
+    expose_headers=["X-Sources"],
 )
 
 
@@ -261,7 +265,6 @@ async def stream_groq_response(messages: List[dict]) -> AsyncGenerator[str, None
         logger.error(f"Groq stream failed: {e}", exc_info=True)
         yield "Error: Failed to get response from language model."
 
-# 👈 --- ADD NEW NON-STREAMING GROQ FUNCTION FOR JSON ---
 async def get_groq_json_response(messages: List[dict]) -> dict:
     """Queries the Groq API for a structured JSON response."""
     try:
@@ -282,9 +285,7 @@ async def get_groq_json_response(messages: List[dict]) -> dict:
             return json.loads(content)
     except Exception as e:
         logger.error(f"Groq JSON query failed: {e}", exc_info=True)
-        # Return a default structure on failure
         return {"sales_followups": [], "client_followups": []}
-# --- END NEW FUNCTION ---
 
 
 # --- Background Processing Functions (omitted for brevity) ---
@@ -387,18 +388,17 @@ async def delete_document(source_id: str, background_tasks: BackgroundTasks):
     background_tasks.add_task(task, source_id, source_url)
     return {"message": f"Deletion for source '{source_id}' has been initiated."}
 
-# 👈 --- MODIFIED /ask ENDPOINT FOR HYBRID STREAMING/JSON ---
 @app.post("/ask")
-async def ask_question_hybrid(request: AskRequest):
+async def ask_question_optimized(request: AskRequest):
     """
-    Streams the text answer while concurrently fetching follow-up questions.
-    Sources and follow-ups are returned in custom headers.
+    Immediately streams the main answer. Sources are in the X-Sources header.
+    Follow-ups must be fetched from the /ask/followups endpoint.
     """
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    # 1. Retrieve context from Supabase (same as before)
+    # 1. Retrieve context from Supabase
     query_embedding = await get_embeddings([f"query: {question}"])
     if query_embedding.size == 0:
         raise HTTPException(status_code=500, detail="Could not generate embedding.")
@@ -423,71 +423,59 @@ async def ask_question_hybrid(request: AskRequest):
     
     sources_json = json.dumps([{"filename": fname, "url": url} for fname, url in sources_dict.items()])
 
-    # 3. Define two sets of messages for concurrent LLM calls
-    # Messages for the main answer (streaming)
+    # 3. Define messages for the main answer stream
     messages_for_answer = [
-        {"role": "system", "content": """
-         You are a Retrieval-Augmented Generation (RAG) SpikedAI Sales AI Copilot.  
-Your responsibilities are:
-
-1. Provide **detailed answers** to user questions using the provided context.  
-2. If the context is **insufficient**, state it clearly. Do not hallucinate.  
-3. Always use **proper markdown formatting**:
-   - Headings (`## Heading`)
-   - Bold text for emphasis
-   - Bullet points for lists
-   - Tables for structured data
-   - Dividers (`---`) between sections
-4. Enhance the response with **general knowledge** when relevant, but prioritize the provided context.
-5. Structure your response clearly in multiple paragraphs for readability.
-         """},
+        {"role": "system", "content": "You are an AI assistant. Provide a direct, detailed answer to the user's question using ONLY the provided context. Structure the response clearly. If the context is insufficient, say so. Do NOT mention follow-up questions."},
         {"role": "user", "content": f"Context:\n{context_text}\n\nQuestion: {question}"}
     ]
 
-    # Messages for the follow-up questions (JSON)
-    messages_for_followups = [
-        {"role": "system", "content": """
-        You are a Follow-up Question Generator.  
-Your responsibilities are:
+    # 4. Return the streaming response immediately
+    return StreamingResponse(
+        stream_groq_response(messages_for_answer),
+        media_type="text/event-stream",
+        headers={"X-Sources": sources_json}
+    )
 
-1. Based on the provided context and the main answer, generate **two sets of follow-up questions**.  
-2. Follow this structure:
+# 👈 --- MODIFIED /ask/followups ENDPOINT ---
+@app.post("/ask/followups", response_model=FollowupResponse)
+async def get_ask_followups(request: AskRequest):
+    """
+    Generates follow-up questions by re-fetching the context for a given question.
+    """
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-Client Follow-up Questions:
-- These should be **questions the client might ask the salesperson**, answerable using the context but not already covered in the main answer.
+    # 1. Re-retrieve context from Supabase
+    query_embedding = await get_embeddings([f"query: {question}"])
+    if query_embedding.size == 0:
+        raise HTTPException(status_code=500, detail="Could not generate embedding.")
 
-Sales Follow-up Questions:
-- These should be **questions a salesperson can ask the client**, answerable using the context but not already covered in the main answer.  
-- Begin with phrases like:  
-  "Would you like to know...", "Should I walk you through...",  
-  "Do you want to explore...", "Can I show you...", "Are you interested in...".
+    db_response = supabase.rpc('match_chunks', {
+        'query_embedding': query_embedding[0].tolist(),
+        'match_threshold': 0.3,
+        'match_count': TOP_K
+    }).execute()
 
-3. Do not hallucinate. If information is missing, say so.
-4. Only generate follow-up questions — no explanations or answers.
-5. Maximum 3 questions in each set.
-6. Format the output as a JSON object with two keys:
-    - "client_followups": List of client follow-up questions. 
-    - "sales_followups": List of sales follow-up questions.
-        """},
+    if not db_response.data:
+        # Return empty follow-ups if no context is found
+        return FollowupResponse(sales_followups=[], client_followups=[])
+
+    # 2. Format context for the LLM
+    context_text = ""
+    for item in db_response.data:
+        context_text += f"Source File: {item['filename']}\nContent: {item['content']}\n\n"
+
+    # 3. Define messages for the follow-up questions
+    messages = [
+        {"role": "system", "content": "You are an AI assistant. Generate two sets of follow-up questions based on the context. Return a single, valid JSON object: {\"sales_followups\": [\"<q1>\", \"<q2>\"], \"client_followups\": [\"<q1>\", \"<q2>\"]}"},
         {"role": "user", "content": f"Context:\n{context_text}\n\nOriginal Question: {question}"}
     ]
 
-    # 4. Run both LLM calls concurrently
-    followups_task = asyncio.create_task(get_groq_json_response(messages_for_followups))
+    # 4. Get the structured JSON response from Groq
+    followups_data = await get_groq_json_response(messages)
     
-    # The streaming response is prepared but not awaited yet
-    streaming_generator = stream_groq_response(messages_for_answer)
-    
-    # 5. Await the fast JSON call to get follow-ups
-    followups_data = await followups_task
-    followups_json = json.dumps(followups_data)
-
-    # 6. Return the streaming response with the complete headers
-    return StreamingResponse(
-        streaming_generator,
-        media_type="text/event-stream",
-        headers={
-            "X-Sources": sources_json,
-            "X-Followups": followups_json
-        }
+    return FollowupResponse(
+        sales_followups=followups_data.get("sales_followups", [])[:3],
+        client_followups=followups_data.get("client_followups", [])[:3]
     )
