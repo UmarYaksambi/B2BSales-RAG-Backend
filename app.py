@@ -2245,6 +2245,7 @@ class Transcript(BaseModel):
     id: int
     platform: str
     meeting_id: Optional[str] = None
+
     constructed_meeting_url: str
     status: str
     start_time: str
@@ -2519,12 +2520,12 @@ MEDPIC_PATTERNS = {
 
 
 # ===== REAL TRANSCRIPT FETCHING =====
-# ===== REAL TRANSCRIPT FETCHING =====
 async def fetch_real_transcript(platform: str, meeting_id: str) -> Optional[Transcript]:
     """
     Fetch real transcript data from main backend with fallback to Vexa API
     Supports both Google Meet and Hotmic platforms
     """
+
     
     # Try fetching from main backend first (includes auth headers)
     try:
@@ -2548,6 +2549,7 @@ async def fetch_real_transcript(platform: str, meeting_id: str) -> Optional[Tran
 
                 # Ensure segments have required fields
                 if 'segments' in data and data['segments']:
+
                     for i, segment in enumerate(data['segments']):
                         if 'id' not in segment or segment['id'] is None:
                             segment['id'] = i + 1
@@ -2637,6 +2639,7 @@ async def query_groq(messages: List[dict]) -> str:
     except Exception as e:
         logger.error(f"Groq query failed: {e}")
         return "Analysis unavailable due to API error"
+
 
 # ===== SENTIMENT ANALYZER CLASS =====
 class SentimentAnalyzer:
@@ -3077,8 +3080,7 @@ class SentimentAnalyzer:
     async def analyze_medpic_progress(self, segments: List[TranscriptSegment], meeting_id: str = "unknown") -> MedpicProgress:
         """Enhanced MEDPIC analysis with LLM"""
         if not segments:
-            return MedpicProgress()
-        
+            return MedpicProgress()        
         # Build conversation for LLM analysis
         meaningful_segments = [
             s for s in segments 
@@ -3113,7 +3115,6 @@ Return JSON format:
   "identify_pain": {"discussed": true/false, "qna_pairs": [...]},
   "champion": {"discussed": true/false, "qna_pairs": [...]}
 }"""
-
 
         try:
             messages = [
@@ -3165,6 +3166,7 @@ Return JSON format:
                     logger.error(f"Error creating MedpicQnA object: {e}")
                     continue
 
+
             
             if category.qna_list:
                 category.current_qna_index = len(category.qna_list) - 1
@@ -3197,9 +3199,8 @@ Return JSON format:
 analyzer = SentimentAnalyzer()
 acknowledged_alerts = set()
 
-# --- API Endpoints --- #
 
-# ===== RESOLVED SENTIMENT ANALYSIS API ENDPOINTS =====
+# ===== API ENDPOINTS =====
 
 @app.get("/sentiment/analysis/{platform}/{meeting_id}", response_model=SentimentAnalysisResponse, tags=["Sentiment Analysis"])
 async def get_sentiment_analysis(platform: str, meeting_id: str):
@@ -3212,6 +3213,7 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
         transcript_data = await fetch_real_transcript(meeting_id)  # Updated function call
         
         if not transcript_data or not transcript_data.segments:
+
             logger.warning(f"No transcript segments found for {platform}/{meeting_id}")
             return SentimentAnalysisResponse(
                 critical_alerts=[],
@@ -3390,6 +3392,7 @@ async def get_medpic_summary(platform: str, meeting_id: str):
     """Get MEDPIC summary"""
     transcript_data = await fetch_real_transcript(meeting_id)
     if not transcript_data or not transcript_data.segments:
+
         return {"error": "No transcript data found"}
         
     medpic_progress = await analyzer.analyze_medpic_progress(transcript_data.segments, meeting_id)
@@ -3408,6 +3411,61 @@ async def get_medpic_summary(platform: str, meeting_id: str):
     }
     
     return summary
+
+
+
+@app.get("/sentiment/participants/{platform}/{meeting_id}")
+async def get_participant_cards_only(platform: str, meeting_id: str):
+    """Get only participant status cards"""
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"participant_cards": []}
+    participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
+    return {"participant_cards": participant_cards}
+
+
+@app.get("/sentiment/health/{platform}/{meeting_id}")
+async def get_conversation_health_only(platform: str, meeting_id: str):
+    """Get only conversation health score"""
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"conversation_health": ConversationHealth(
+            overall_score=50.0, health_status="neutral", risk_factors=[], 
+            positive_indicators=[], recommendation="Start the conversation", trend="stable"
+        )}
+    participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
+    health = analyzer.analyze_conversation_health(transcript_data.segments, participant_cards)
+    return {"conversation_health": health}
+
+
+@app.get("/sentiment/alerts/{platform}/{meeting_id}")
+async def get_critical_alerts_only(platform: str, meeting_id: str):
+    """Get only critical alerts"""
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"critical_alerts": []}
+    alerts = analyzer.analyze_critical_alerts(transcript_data.segments)
+    return {"critical_alerts": alerts}
+
+
+@app.get("/sentiment/engagement/{platform}/{meeting_id}")
+async def get_engagement_scores_only(platform: str, meeting_id: str):
+    """Get only engagement scores"""
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"engagement_scores": []}
+    engagement = analyzer.analyze_engagement_scores(transcript_data.segments)
+    return {"engagement_scores": engagement}
+
+  
+@app.get("/sentiment/medpic/{platform}/{meeting_id}")
+async def get_medpic_progress_only(platform: str, meeting_id: str):
+    """Get only MEDPIC progress"""
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
+    if not transcript_data:
+        return {"medpic_progress": MedpicProgress()}
+    medpic = await analyzer.analyze_medpic_progress(transcript_data.segments, meeting_id)
+    return {"medpic_progress": medpic}
 
 
 @app.post("/sentiment/alerts/{alert_id}/acknowledge")
@@ -3465,6 +3523,7 @@ async def vexa_get_transcript_simplified(meeting_id: str):
     """Simplified endpoint for getting transcripts - only Google Meet"""
     endpoint = f"/transcripts/google_meet/{meeting_id}"
     return await vexa_request("GET", endpoint)
+
 
 # --- Graph RAG --- #
 
@@ -4065,3 +4124,4 @@ async def handle_chat(request: ChatRequest):
     except Exception as e:
 
         raise HTTPException(status_code=500, detail=str(e))
+

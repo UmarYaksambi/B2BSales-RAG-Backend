@@ -33,3 +33,4 @@ pydub
 noisereduce
 scipy
 python-multipart
+supabase
