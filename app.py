@@ -50,6 +50,7 @@ from pydub import AudioSegment
 import noisereduce as nr
 from scipy.io import wavfile
 from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
 load_dotenv()
 # --- Logging Setup ---
 # Configure logging to be more verbose, especially for startup.
@@ -3910,11 +3911,8 @@ class QuestionRequest(BaseModel):
 
 @app.post("/detect-question-new")
 async def detect_question_new(request: QuestionRequest):
-    try:
-        if not GROQ_API_KEY:
-            raise RuntimeError("GROQ_API_KEY not found in .env")
 
-        model = ChatGroq(model="llama-3.3-70b-versatile", api_key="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")
+        model = ChatOpenAI(model="gpt-4o")
 
         system_message = SystemMessage(content=SYS_PROMPT)
         user_message = HumanMessage(content=request.message)
@@ -4063,5 +4061,6 @@ async def handle_chat(request: ChatRequest):
 
         
     except Exception as e:
+
 
         raise HTTPException(status_code=500, detail=str(e))
