@@ -26,6 +26,7 @@ from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, D
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, HttpUrl
+import openai
 from supabase import create_client, Client
 from dotenv import load_dotenv
 from trafilatura import extract
@@ -52,7 +53,8 @@ GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME")
 GCS_DOCS_PREFIX = "testing/"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "llama3-8b-8192"
+GROQ_MODEL = "llama-3.3-70b-versatile"
+OPENAI_CHAT_MODEL = "gpt-4o-search-preview"
 BASE_URL = os.getenv("BASE_URL", "http://localhost:8000")
 CHUNK_INSERT_BATCH_SIZE = 100 
 
@@ -60,8 +62,8 @@ CHUNK_INSERT_BATCH_SIZE = 100
 
 DEFAULT_TEST_USER_ID = "fd3ff615-b248-4e8f-84f1-ff458bf30d48"
 
-
 # --- Global State & Clients ---
+openai_client = None
 embedding_tokenizer = None
 embedding_model = None
 supabase: Optional[Client] = None
@@ -100,9 +102,6 @@ class DocumentResponse(BaseModel):
     description: Optional[str] = None
     spaces: Optional[List[str]] = Field(default_factory=list)
 
-class CrawlRequest(BaseModel):
-    url: HttpUrl
-
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
 
@@ -119,7 +118,10 @@ class UpdateSourceRequest(BaseModel):
     description: Optional[str] = None
     spaces: Optional[List[str]] = None 
 
-# Update the existing CrawlRequest model
+class AskBeyondResponse(BaseModel):
+    answer: str
+    question: str
+
 class CrawlRequest(BaseModel):
     url: HttpUrl
     description: Optional[str] = None
@@ -352,6 +354,16 @@ def extract_text_from_html(html: str) -> str:
     # Fallback to BeautifulSoup if trafilatura fails
     soup = BeautifulSoup(html, 'html.parser')
     return soup.get_text(separator='\n', strip=True)
+
+def get_openai_client() -> openai.OpenAI:
+    """Initializes and returns a thread-safe OpenAI client."""
+    global openai_client
+    if openai_client is None:
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY environment variable is not set.")
+        openai_client = openai.OpenAI(api_key=api_key)
+    return openai_client
 
 # --- Background Processing Functions ---
 async def process_document_background(source_id: str, user_id: str, file_path_str: str, gcs_object_name: str):
@@ -645,23 +657,57 @@ async def ask_question(request: AskRequest, user_id: str = Depends(get_user_id_f
         headers={"X-Sources": sources_json}
     )
 
-@app.post("/askBeyond", tags=["Search AI"])
-async def ask_beyond(request: AskRequest, settings: SettingsModel = Depends(get_current_user_settings)):
-    """Answers a question using a general-purpose AI model, including user's custom prompt."""
+@app.post("/askBeyond", response_model=AskBeyondResponse, summary="Ask a question with web search capabilities", tags=["Search AI"])
+async def ask_beyond(
+    request: AskRequest,
+    settings: SettingsModel = Depends(get_current_user_settings)
+):
+    """Answers a question using a powerful external AI model with web search."""
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    system_prompt = "You are a helpful AI assistant. Answer the user's question directly and concisely."
-    if settings.custom_prompt:
-        system_prompt = f"**User's Custom Instructions:**\n{settings.custom_prompt}\n\n**Core Task:**\n{system_prompt}"
+    client = get_openai_client()
+    try:
+        # --- Fetch custom prompt from global settings ---
+        custom_prompt_section = settings.custom_prompt or ""
 
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": question}
-    ]
+        base_system_prompt = """
+You are SpikedAI, a highly advanced research assistant with real-time access to the internet.
 
-    return StreamingResponse(stream_groq_response(messages), media_type="text/event-stream")
+**Priority Instructions:**
+If any [CUSTOM INSTRUCTIONS] are provided by the user, they are your highest priority. You must follow them strictly, even if they override the general instructions below.
+
+**Core Mission:**
+Your goal is to provide the most accurate, up-to-date, and comprehensive answer possible by performing a web search.
+
+**Process:**
+1. Analyze the user's question carefully.
+2. Conduct a thorough web search to find the most relevant and recent information.
+3. Synthesize the information you find into a clear, well-structured, and easy-to-understand response.
+4. Use formatting like **bold text** for keywords and bullet points for lists to improve readability.
+"""
+
+        final_system_prompt = f"**[CUSTOM INSTRUCTIONS]**\n{custom_prompt_section}\n\n**[GENERAL INSTRUCTIONS]**\n{base_system_prompt}"
+
+        completion = await asyncio.to_thread(
+            client.chat.completions.create,
+            model=OPENAI_CHAT_MODEL,
+            messages=[
+                {"role": "system", "content": final_system_prompt},
+                {"role": "user", "content": question}
+            ],
+        )
+        answer = completion.choices[0].message.content
+        if not answer:
+             raise HTTPException(status_code=500, detail="AI model returned an empty answer.")
+        return AskBeyondResponse(answer=answer.strip(), question=question)
+    except openai.APIError as e:
+        logger.error(f"OpenAI API call failed: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Failed to get a response from the AI model: {e}")
+    except Exception as e:
+        logger.error(f"An unexpected error occurred in ask_beyond: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
 # --- Settings --- #
 
@@ -748,3 +794,283 @@ async def list_user_websites(user_id: str = Depends(get_user_id_from_token)):
         .eq("ingestion_status", "COMPLETED") \
         .execute()
     return [DocumentResponse(**doc) for doc in response.data]
+
+# --- AI Training --- #
+
+from enum import Enum
+from fastapi import Body
+
+# --- Pydantic Models ---
+
+class DocumentType(str, Enum):
+    proposal = "proposal"
+    technical = "technical"
+    presentation = "presentation"
+    general = "general"
+
+class DifficultyLevel(str, Enum):
+    easy = "Easy"
+    medium = "Medium"
+
+class Persona(str, Enum):
+    technical_lead = "Technical Lead"
+    business_manager = "Business Manager"
+    c_suite_executive = "C-Suite Executive"
+
+class AIMode(str, Enum):
+    auto = "AI Auto"
+    custom = "AI Custom"
+
+class DocumentHeading(BaseModel):
+    section: str
+    title: str
+    content_summary: str
+
+class DocumentAnalysis(BaseModel):
+    extractedTopics: List[str]
+    keyFeatures: List[str]
+    documentType: DocumentType
+    extractedHeadings: List[DocumentHeading]
+
+class AnalyzeDocumentRequest(BaseModel):
+    content: str
+
+class CompareResponse(BaseModel):
+    score: int = Field(ge=0, le=10)
+    coverage: str
+    key_points_missed: List[str]
+    feedback: str
+    strengths: List[str]
+    improvements: List[str]
+    confidence_level: int = Field(ge=0, le=100)
+    response_time: int
+
+class CompareAnswersRequest(BaseModel):
+    user_answer: str
+    ideal_answer: str
+    original_question: str
+    response_time: int
+
+class GeneratedQuestion(BaseModel):
+    question: str
+    difficulty_level: DifficultyLevel
+    focus_area: str
+    document_references: List[str]
+    question_id: str
+
+class GenerateQuestionsRequest(BaseModel):
+    content: str
+    document_references: List[str]
+    persona: Persona
+    objective: str
+    max_questions: int = 15
+    difficulty_levels: List[DifficultyLevel] = [DifficultyLevel.easy, DifficultyLevel.medium]
+    ai_mode: AIMode = AIMode.auto
+    custom_instructions: Optional[str] = None
+
+class GenerateQuestionsResponse(BaseModel):
+    questions: List[GeneratedQuestion]
+    status: str
+    document_count: int
+    persona: str
+    total_available: int
+
+class IdealAnswerRequest(BaseModel):
+    question: str
+    content: str
+
+class IdealAnswerResponse(BaseModel):
+    answer: str
+
+# --- Core Helper Functions --- #
+
+async def call_groq_llm(prompt: str, system_prompt: str = None, max_tokens: int = 2000, is_json: bool = False) -> str:
+    """Generic function to call the Groq LLM API."""
+    try:
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        
+        json_payload = {
+            "model": GROQ_MODEL,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": 0.3
+        }
+        if is_json:
+            json_payload["response_format"] = {"type": "json_object"}
+
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                GROQ_API_URL,
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                json=json_payload,
+                timeout=90.0
+            )
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]["content"]
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="The request to the AI model timed out.")
+    except Exception as e:
+        logger.error(f"Groq LLM call failed: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"The AI model service returned an error: {e}")
+
+def parse_json_from_llm_response(response: str) -> dict:
+    """Extracts a JSON object from a string, handling markdown code fences."""
+    try:
+        json_match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', response, re.DOTALL)
+        if json_match:
+            json_str = json_match.group(1)
+        else:
+            json_str = response[response.find('{'):response.rfind('}')+1]
+        
+        return json.loads(json_str)
+    except (json.JSONDecodeError, AttributeError) as e:
+        logger.error(f"Failed to parse JSON from LLM response. Error: {e}. Response: {response}")
+        raise ValueError("The AI model returned a response that could not be parsed as JSON.")
+
+# --- AI Training Endpoints ---
+
+@app.post("/train/get-content-by-ids", tags=["AI Training - Utilities"])
+async def get_content_by_ids(
+    source_ids: List[str] = Body(..., embed=True),
+    user_id: str = Depends(get_user_id_from_token)
+) -> dict:
+    """Fetches and combines the text content from a list of existing source IDs."""
+    source_check_res = supabase.table("sources").select("id").in_("id", source_ids).eq("user_id", user_id).execute()
+    if len(source_check_res.data) != len(source_ids):
+        raise HTTPException(status_code=403, detail="One or more document IDs are invalid or not owned by the user.")
+
+    chunks_res = supabase.table("chunks").select("content").in_("source_id", source_ids).execute()
+    if not chunks_res.data:
+        return {"content": ""}
+
+    full_content = "\n\n".join([chunk['content'] for chunk in chunks_res.data])
+    return {"content": full_content}
+
+@app.post("/train/extract-text", tags=["AI Training - Utilities"])
+async def extract_text_from_temporary_file(
+    file: UploadFile = File(...),
+    user_id: str = Depends(get_user_id_from_token) # Added for security
+) -> dict:
+    """Extracts text from a temporary, uploaded file without saving anything."""
+    if Path(file.filename).suffix.lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported file type.")
+
+    try:
+        with tempfile.NamedTemporaryFile(delete=True, suffix=Path(file.filename).name) as tmp:
+            tmp.write(await file.read())
+            tmp.seek(0)
+            text_content = extract_text_from_file(Path(tmp.name))
+    except Exception as e:
+        logger.error(f"Failed to extract text from temporary file: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Error processing file.")
+
+    return {"content": text_content}
+
+@app.post("/train/analyze-document", response_model=DocumentAnalysis, tags=["AI Training"])
+async def analyze_document(
+    request: AnalyzeDocumentRequest,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """Analyzes raw text content to extract topics, features, and structure."""
+    system_prompt = """You are a document analysis expert. Analyze the provided document and return a JSON object with this exact structure:
+    {"extractedTopics": ["topic1", ...], "keyFeatures": ["feature1", ...], "documentType": "proposal|technical|presentation|general", "extractedHeadings": [{"section": "...", "title": "...", "content_summary": "..."}, ...]}"""
+
+    prompt = f"Analyze this document:\n\n{request.content[:8000]}\n\nReturn only the JSON response."
+
+    try:
+        response = await call_groq_llm(prompt, system_prompt, is_json=True)
+        analysis_data = json.loads(response)
+        return DocumentAnalysis(**analysis_data)
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=500, detail=f"Error processing AI analysis: {e}")
+
+@app.post("/train/generate-questions", response_model=GenerateQuestionsResponse, tags=["AI Training"])
+async def generate_questions(
+    request: GenerateQuestionsRequest,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """Generates practice questions based on raw text content and a persona."""
+    if not request.content.strip():
+        raise HTTPException(status_code=400, detail="Content cannot be empty.")
+
+    system_prompt = f"""You are an expert sales trainer creating practical questions for a {request.persona.value}.
+    DIFFICULTY GUIDELINES (NO HARD QUESTIONS):
+    - Easy: Direct facts, basic 'what is' questions.
+    - Medium: Simple applications, comparisons.
+    Return ONLY a JSON object with this structure: {{"questions": [{{"question": "...", "difficulty_level": "Easy|Medium", "focus_area": "...", "document_references": {json.dumps(request.document_references)}, "question_id": "unique_id"}}]}}"""
+
+    prompt = f"Generate {request.max_questions} questions for a {request.persona.value} based on this content:\n\n{request.content}\n\nReturn only the JSON response."
+
+    try:
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=4000, is_json=True)
+        questions_data = json.loads(response)
+
+        questions = questions_data.get("questions", [])
+        # Add a check to ensure each item is a dictionary before processing
+        for q in questions:
+            if isinstance(q, dict):
+                q.setdefault("question_id", f"q_{uuid4().hex[:8]}")
+
+        return GenerateQuestionsResponse(
+            questions=[GeneratedQuestion(**q) for q in questions if isinstance(q, dict)],
+            status="success",
+            document_count=len(request.document_references),
+            persona=request.persona.value,
+            total_available=len(questions)
+        )
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=500, detail=f"Error generating questions: {e}")
+
+@app.post("/train/ideal-answer", response_model=IdealAnswerResponse, tags=["AI Training"])
+async def get_ideal_answer(
+    request: IdealAnswerRequest,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """Generates a concise, ideal answer to a question using provided raw text as context."""
+    system_prompt = """You are a factual answering engine. Your goal is to answer the user's question directly and concisely based *only* on the provided text.
+    If the answer is not in the text, you MUST respond with: 'The answer to this question is not available in the provided documents.'
+    Do not add conversational fillers like 'The answer is...'."""
+
+    prompt = f"CONTEXT:\n{request.content}\n\nQUESTION:\n{request.question}\n\nProvide a direct and concise answer."
+
+    answer = await call_groq_llm(prompt, system_prompt, max_tokens=500)
+
+    return IdealAnswerResponse(answer=answer.strip())
+
+@app.post("/train/compare-answers", response_model=CompareResponse, tags=["AI Training"])
+async def compare_answers(
+    request: CompareAnswersRequest,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """Compares a user's answer to an ideal answer using an LLM for lenient, supportive feedback."""
+    system_prompt = """You are an expert sales coach. Your purpose is to evaluate a user's answer in a supportive, lenient way. Focus on whether they understood the main concept. This is for training, not a strict test.
+    Return ONLY a valid JSON object with the keys: score, coverage, key_points_missed, feedback, strengths, improvements, confidence_level."""
+
+    prompt = f'''Please act as a lenient sales coach and evaluate the user's answer against the ideal answer.
+
+    Original Question: "{request.original_question}"
+    IDEAL ANSWER (Core Concept): {request.ideal_answer}
+    USER'S ANSWER (Evaluate this): {request.user_answer}
+
+    Return only the JSON response.
+    '''
+    try:
+        response = await call_groq_llm(prompt, system_prompt, max_tokens=1500, is_json=True)
+        analysis_data = json.loads(response)
+        analysis_data["response_time"] = request.response_time
+        return CompareResponse(**analysis_data)
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(status_code=500, detail=f"Error during answer comparison: {e}")
+
+
+# --- Sentiment Analysis --- #
+# Need to mirgate sentiment analysis to recall 
+# -------------------------- #
+
+
+# --- Notetaker ---- #
+# Need to migrate notetaker to recall
+# ------------------ #
