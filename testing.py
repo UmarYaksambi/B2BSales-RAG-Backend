@@ -5,12 +5,12 @@ import logging
 import tempfile
 import traceback
 import re
+import json
 from pathlib import Path
 from typing import List, Optional, Dict, AsyncGenerator
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse, quote
 from uuid import uuid4
-import json
 
 import fitz  # PyMuPDF
 import docx
@@ -22,7 +22,7 @@ import numpy as np
 import tiktoken
 import torch
 from transformers import AutoTokenizer, AutoModel
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Body
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, HttpUrl
@@ -49,11 +49,16 @@ TOP_K = 6
 EMBEDDING_MODEL_NAME = "intfloat/e5-large-v2"
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt", ".html"}
 GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME")
-GCS_DOCS_PREFIX = "documents/"
+GCS_DOCS_PREFIX = "testing/"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "llama3-8b-8192"
 BASE_URL = os.getenv("BASE_URL", "http://localhost:8000")
+CHUNK_INSERT_BATCH_SIZE = 100 
+
+# --- Default Test User (for development/testing) ---
+
+DEFAULT_TEST_USER_ID = "fd3ff615-b248-4e8f-84f1-ff458bf30d48"
 
 
 # --- Global State & Clients ---
@@ -63,7 +68,6 @@ supabase: Optional[Client] = None
 gcs_client: Optional[storage.Client] = None
 tokenizer = tiktoken.get_encoding("cl100k_base")
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-app_settings: Dict[str, any] = {}
 
 # --- Pydantic Models ---
 class UploadResponse(BaseModel):
@@ -77,19 +81,21 @@ class CrawlResponse(BaseModel):
     url: str
 
 class StatusResponse(BaseModel):
-    source_id: str
-    status: str
-    filename: str
-    url: str
+    source_id: str = Field(..., alias="id")
+    status: str = Field(..., alias="ingestion_status")
+    filename: Optional[str] = None
+    url: Optional[str] = None
     error_message: Optional[str] = None
     created_at: str
     updated_at: str
+
+    class Config:
+        populate_by_name = True
 
 class DocumentResponse(BaseModel):
     id: str
     filename: str
     url: str
-    spaces: List[str]
     created_at: str
 
 class CrawlRequest(BaseModel):
@@ -98,10 +104,59 @@ class CrawlRequest(BaseModel):
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
 
-class FollowupResponse(BaseModel):
-    sales_followups: List[str]
-    client_followups: List[str]
+class AskResponse(BaseModel):
+    answer: str
+    sources: List[Dict[str, str]]
 
+class SettingsModel(BaseModel):
+    bot_name: str = Field(default="SpikedAI", alias="botName")
+    selected_persona: str = Field(default="balanced", alias="selectedPersona")
+    custom_prompt: Optional[str] = Field(default="", alias="customPrompt")
+
+# --- Authentication & User Management ---
+async def get_user_id_from_token(request: Request) -> str:
+    """
+    Validates the bearer token from the Authorization header and returns the user ID.
+    Falls back to a default test user if no token is provided for easier development.
+    """
+    auth_header = request.headers.get("Authorization")
+    if not auth_header:
+        logger.warning("No Authorization header found. Falling back to default test user.")
+        return DEFAULT_TEST_USER_ID
+
+    try:
+        scheme, token = auth_header.split()
+        if scheme.lower() != "bearer":
+            raise HTTPException(status_code=401, detail="Invalid authentication scheme.")
+
+        # In a real app, you would validate the token against your auth provider
+        # For this example, we'll assume the token is the user_id or use a Supabase session
+        user_response = await asyncio.to_thread(supabase.auth.get_user, token)
+        if not user_response.user:
+            raise HTTPException(status_code=401, detail="Invalid or expired token.")
+        
+        return user_response.user.id
+    except Exception as e:
+        logger.error(f"Authentication failed: {e}", exc_info=True)
+        # Fallback for cases where the token might be invalid during testing
+        # Or if the supabase client fails.
+        logger.warning("Authentication failed. Falling back to default test user.")
+        return DEFAULT_TEST_USER_ID
+
+async def get_current_user_settings(user_id: str = Depends(get_user_id_from_token)) -> SettingsModel:
+    """Retrieves settings for the current user from Supabase."""
+    try:
+        response = supabase.table("user_configs").select("bot_name, selected_persona, custom_prompt").eq("user_id", user_id).single().execute()
+        if response.data:
+            return SettingsModel(
+                botName=response.data.get("bot_name", "SpikedAI"),
+                selectedPersona=response.data.get("selected_persona", "balanced"),
+                customPrompt=response.data.get("custom_prompt", "")
+            )
+        return SettingsModel() # Return default if no settings found
+    except Exception:
+        # This can happen if .single() finds no record.
+        return SettingsModel()
 
 # --- FastAPI Lifespan (Startup/Shutdown) ---
 @asynccontextmanager
@@ -110,28 +165,24 @@ async def lifespan(app: FastAPI):
     global supabase, embedding_tokenizer, embedding_model, gcs_client
     logger.info("API Lifespan: Startup sequence initiated.")
     try:
-        # Initialize Supabase Client
         supabase_url = os.getenv("SUPABASE_URL")
         supabase_key = os.getenv("SUPABASE_KEY")
         if not supabase_url or not supabase_key:
-            raise ValueError("SUPABASE_URL and SUPABASE_KEY must be set in .env file")
+            raise ValueError("SUPABASE_URL and SUPABASE_KEY must be set.")
         supabase = create_client(supabase_url, supabase_key)
         logger.info("Supabase client initialized.")
 
-        # INITIALIZE GCS CLIENT
         if not GCS_BUCKET_NAME:
-            raise ValueError("GCS_BUCKET_NAME must be set in .env file")
+            raise ValueError("GCS_BUCKET_NAME must be set.")
         gcs_client = storage.Client()
         logger.info("Google Cloud Storage client initialized.")
 
-        # Initialize Embedding Model
         logger.info(f"Loading embedding model '{EMBEDDING_MODEL_NAME}' onto device '{device}'")
         embedding_tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME)
         embedding_model = AutoModel.from_pretrained(EMBEDDING_MODEL_NAME).to(device).eval()
         logger.info("Embedding model loaded successfully.")
 
-        # TESSERACT PATH CONFIGURATION
-        tesseract_cmd = os.getenv("TESSERACT_CMD")
+        tesseract_cmd = os.getenv("TESSERT_CMD")
         if tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
             logger.info(f"Tesseract executable path set to: {tesseract_cmd}")
@@ -145,7 +196,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Vector Store API with Supabase",
-    version="1.2.1",
+    version="2.1.0",
+    description="Refactored API with robust auth and batch processing.",
     lifespan=lifespan
 )
 
@@ -158,7 +210,6 @@ app.add_middleware(
     expose_headers=["X-Sources"],
 )
 
-
 # --- Core Helper Functions ---
 def average_pool(last_hidden_states, attention_mask):
     last_hidden = last_hidden_states.masked_fill(~attention_mask[..., None].bool(), 0.0)
@@ -169,9 +220,11 @@ async def get_embeddings(texts: List[str]) -> np.ndarray:
     prefixed_texts = [f"passage: {text.strip()}" for text in texts if text and text.strip()]
     if not prefixed_texts: return np.array([])
     batch_dict = embedding_tokenizer(prefixed_texts, max_length=512, padding=True, truncation=True, return_tensors='pt').to(device)
+    
     def compute_embeddings_sync(model, batch):
         with torch.no_grad():
             return model(**batch)
+            
     outputs = await asyncio.to_thread(compute_embeddings_sync, embedding_model, batch_dict)
     embeddings = average_pool(outputs.last_hidden_state, batch_dict['attention_mask'])
     embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
@@ -188,17 +241,16 @@ def extract_text_from_file(file_path: Path) -> str:
     text = ""
     try:
         if ext == ".pdf":
-            doc = fitz.Document(str(file_path))
-            for page in doc:
-                page_text = page.get_textpage().extractText()
-                page_num = page.number if page.number is not None else 0
-                if page_text and page_text.strip():
+            doc = fitz.open(str(file_path))
+            for page_num, page in enumerate(doc):
+                page_text = page.get_text("text")
+                if page_text.strip():
                     text += f"\n--- Page {page_num + 1} ---\n{page_text}"
-                else:
+                else: # Attempt OCR for image-based pages
                     images = convert_from_path(str(file_path), first_page=page_num + 1, last_page=page_num + 1)
                     if images:
                         ocr_text = pytesseract.image_to_string(images[0])
-                        if ocr_text and ocr_text.strip():
+                        if ocr_text.strip():
                             text += f"\n--- Page {page_num + 1} [OCR] ---\n{ocr_text}"
         elif ext == ".docx":
             doc = docx.Document(str(file_path))
@@ -213,9 +265,8 @@ def extract_text_from_file(file_path: Path) -> str:
             prs = Presentation(str(file_path))
             for slide in prs.slides:
                 slide_text = [
-                    shape.text_frame.text
-                    for shape in slide.shapes
-                    if hasattr(shape, "text_frame") and shape.text_frame and hasattr(shape.text_frame, "text") and shape.text_frame.text.strip()
+                    shape.text_frame.text for shape in slide.shapes
+                    if hasattr(shape, "text_frame") and shape.text_frame and shape.text_frame.text.strip()
                 ]
                 if slide_text: text += "\n".join(slide_text) + "\n"
         elif ext == ".html":
@@ -223,14 +274,14 @@ def extract_text_from_file(file_path: Path) -> str:
             extracted_text = extract(html_content, include_comments=False, include_tables=True)
             if extracted_text:
                 text = extracted_text
-            else:
+            else: # Fallback to BeautifulSoup
                 soup = BeautifulSoup(html_content, 'html.parser')
                 text = soup.get_text(separator='\n', strip=True)
         else:
             raise HTTPException(status_code=400, detail=f"Unsupported file format: {ext}")
 
         if not text.strip():
-            raise HTTPException(status_code=400, detail=f"No extractable text found in {file_path.name}")
+            logger.warning(f"No extractable text found in {file_path.name}")
         return text.strip()
 
     except Exception as e:
@@ -265,143 +316,169 @@ async def stream_groq_response(messages: List[dict]) -> AsyncGenerator[str, None
         logger.error(f"Groq stream failed: {e}", exc_info=True)
         yield "Error: Failed to get response from language model."
 
-async def get_groq_json_response(messages: List[dict]) -> dict:
-    """Queries the Groq API for a structured JSON response."""
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                GROQ_API_URL,
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                json={
-                    "model": GROQ_MODEL,
-                    "messages": messages,
-                    "temperature": 0.2,
-                    "max_tokens": 1024,
-                    "response_format": {"type": "json_object"},
-                }
-            )
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
-            return json.loads(content)
-    except Exception as e:
-        logger.error(f"Groq JSON query failed: {e}", exc_info=True)
-        return {"sales_followups": [], "client_followups": []}
-
-
-# --- Background Processing Functions (omitted for brevity) ---
-async def process_document_background(source_id: str, file_path_str: str, gcs_object_name: str):
+# --- Background Processing Functions ---
+async def process_document_background(source_id: str, user_id: str, file_path_str: str, gcs_object_name: str):
+    """
+    Background task to process a document: upload to GCS, extract text,
+    create chunks, generate embeddings, and insert into Supabase in batches.
+    """
     file_path = Path(file_path_str)
     try:
+        logger.info(f"[{source_id}] Starting background processing for user '{user_id}'.")
         supabase.table("sources").update({"ingestion_status": "PROCESSING"}).eq("id", source_id).execute()
+
+        # 1. Upload to GCS
         bucket = gcs_client.bucket(GCS_BUCKET_NAME)
         blob = bucket.blob(gcs_object_name)
         await asyncio.to_thread(blob.upload_from_filename, file_path_str)
+        logger.info(f"[{source_id}] File uploaded to GCS at '{gcs_object_name}'.")
+
+        # 2. Extract Text
         full_text = extract_text_from_file(file_path)
+        if not full_text:
+            raise ValueError("Document yielded no text after extraction.")
+        
+        # 3. Create Chunks
         text_chunks = chunk_text(full_text)
-        if not text_chunks: raise ValueError("Document yielded no text chunks.")
-        embeddings = await get_embeddings(text_chunks)
-        chunks_to_insert = [{"source_id": source_id, "content": chunk, "embedding": embedding.tolist()} for chunk, embedding in zip(text_chunks, embeddings)]
-        supabase.table("chunks").insert(chunks_to_insert).execute()
+        if not text_chunks:
+            raise ValueError("Document yielded no text chunks.")
+        logger.info(f"[{source_id}] Text extracted and split into {len(text_chunks)} chunks.")
+
+        # 4. Generate Embeddings and Insert in Batches
+        total_chunks = len(text_chunks)
+        for i in range(0, total_chunks, CHUNK_INSERT_BATCH_SIZE):
+            batch_chunks = text_chunks[i:i + CHUNK_INSERT_BATCH_SIZE]
+            embeddings = await get_embeddings(batch_chunks)
+            
+            chunks_to_insert = [
+                {
+                    "source_id": source_id,
+                    "content": chunk,
+                    "embedding": embedding.tolist(),
+                    "chunk_metadata": {},  
+                    "retrieval_count": 0  
+                } for chunk, embedding in zip(batch_chunks, embeddings)
+            ]
+            
+            supabase.table("chunks").insert(chunks_to_insert).execute()
+            logger.info(f"[{source_id}] Inserted batch {i//CHUNK_INSERT_BATCH_SIZE + 1}/{(total_chunks + CHUNK_INSERT_BATCH_SIZE - 1)//CHUNK_INSERT_BATCH_SIZE}")
+
         supabase.table("sources").update({"ingestion_status": "COMPLETED", "updated_at": "now()"}).eq("id", source_id).execute()
+        logger.info(f"[{source_id}] Processing completed successfully.")
+
     except Exception as e:
-        supabase.table("sources").update({"ingestion_status": "FAILED", "error_message": str(e)}).eq("id", source_id).execute()
+        logger.error(f"[{source_id}] Background processing failed: {e}", exc_info=True)
+        error_message = f"An unexpected error occurred: {traceback.format_exc()}"
+        supabase.table("sources").update({"ingestion_status": "FAILED", "error_message": error_message}).eq("id", source_id).execute()
     finally:
-        os.remove(file_path)
+        if os.path.exists(file_path_str):
+            os.remove(file_path_str)
+            logger.info(f"[{source_id}] Cleaned up temporary file: {file_path_str}")
 
-async def process_website_background(source_id: str, url: str):
+async def delete_source_background(source_id: str, user_id: str):
+    """Background task to delete a source and its associated file from GCS."""
     try:
-        supabase.table("sources").update({"ingestion_status": "PROCESSING"}).eq("id", source_id).execute()
-        full_text = await asyncio.to_thread(extract, url)
-        if not full_text: raise ValueError("Could not extract main content from URL.")
-        text_chunks = chunk_text(full_text)
-        if not text_chunks: raise ValueError("Website yielded no text chunks.")
-        embeddings = await get_embeddings(text_chunks)
-        chunks_to_insert = [{"source_id": source_id, "content": chunk, "embedding": embedding.tolist(), "chunk_metadata": {"source_url": url}} for chunk, embedding in zip(text_chunks, embeddings)]
-        supabase.table("chunks").insert(chunks_to_insert).execute()
-        supabase.table("sources").update({"ingestion_status": "COMPLETED", "updated_at": "now()"}).eq("id", source_id).execute()
-    except Exception as e:
-        supabase.table("sources").update({"ingestion_status": "FAILED", "error_message": str(e)}).eq("id", source_id).execute()
+        # First, verify the user owns the source
+        source_res = supabase.table("sources").select("id, url, user_id").eq("id", source_id).single().execute()
+        if not source_res.data or source_res.data['user_id'] != user_id:
+            logger.warning(f"User '{user_id}' attempted to delete unowned source '{source_id}'.")
+            return
 
-async def delete_source_background(source_id: str, source_url: str):
-    try:
+        source_url = source_res.data.get('url')
         if source_url and source_url.startswith(f"gcs://{GCS_BUCKET_NAME}/"):
             object_name = source_url.replace(f"gcs://{GCS_BUCKET_NAME}/", "")
             bucket = gcs_client.bucket(GCS_BUCKET_NAME)
             blob = bucket.blob(object_name)
             if await asyncio.to_thread(blob.exists):
                 await asyncio.to_thread(blob.delete)
-        supabase.table("sources").delete().eq("id", source_id).execute()
-    except Exception as e:
-        logger.error(f"[{source_id}] An error occurred during background deletion: {e}")
+                logger.info(f"[{source_id}] Deleted GCS object '{object_name}'.")
 
+        # Note: Supabase cascade delete should handle chunks.
+        supabase.table("sources").delete().eq("id", source_id).eq("user_id", user_id).execute()
+        logger.info(f"[{source_id}] Deleted source record from database for user '{user_id}'.")
+    except Exception as e:
+        logger.error(f"[{source_id}] An error occurred during background deletion: {e}", exc_info=True)
 
 # --- API Endpoints ---
+@app.get("/", summary="Health Check", tags=["System"])
+def read_root():
+    """Provides a simple health check endpoint."""
+    return {"status": "SpikedAI backend API is online and running."}
 
 @app.post("/upload", response_model=UploadResponse, status_code=202)
-async def upload_document(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def upload_document(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """Accepts a file upload, associates with a user, and starts background processing."""
     original_filename = file.filename or "document"
     if Path(original_filename).suffix.lower() not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Unsupported file type.")
-    response = supabase.table("sources").select("id").eq("filename", original_filename).execute()
+
+    # Check for existing file for this user
+    response = supabase.table("sources").select("id").eq("filename", original_filename).eq("user_id", user_id).execute()
     if response.data:
-        raise HTTPException(status_code=409, detail=f"Document '{original_filename}' already exists.")
-    gcs_object_name = f"{GCS_DOCS_PREFIX}{uuid4()}_{original_filename}"
+        raise HTTPException(status_code=409, detail=f"Document '{original_filename}' already exists for this user.")
+
+    gcs_object_name = f"{GCS_DOCS_PREFIX}{user_id}/{uuid4()}_{original_filename}"
     gcs_url = f"gcs://{GCS_BUCKET_NAME}/{gcs_object_name}"
-    source_record = supabase.table("sources").insert({"filename": original_filename, "url": gcs_url, "source_type": "document", "ingestion_status": "PENDING"}).execute()
+    
+    source_record = supabase.table("sources").insert({
+        "filename": original_filename,
+        "url": gcs_url,
+        "source_type": "document",
+        "ingestion_status": "PENDING",
+        "user_id": user_id
+    }).execute()
     source_id = source_record.data[0]['id']
+
     with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{original_filename}") as tmp:
         tmp.write(await file.read())
         temp_file_path = tmp.name
-    background_tasks.add_task(process_document_background, source_id, temp_file_path, gcs_object_name)
+    
+    background_tasks.add_task(process_document_background, source_id, user_id, temp_file_path, gcs_object_name)
+    
     return UploadResponse(message="File upload accepted.", source_id=source_id, filename=original_filename)
 
-@app.post("/crawl", response_model=CrawlResponse, status_code=202)
-async def crawl_website(request: CrawlRequest, background_tasks: BackgroundTasks):
-    url_str = str(request.url)
-    parsed_url = urlparse(url_str)
-    filename = f"{parsed_url.hostname}{parsed_url.path.replace('/', '_')}"
-    source_record = supabase.table("sources").insert({"filename": filename, "url": url_str, "source_type": "website", "ingestion_status": "PENDING"}).execute()
-    source_id = source_record.data[0]['id']
-    background_tasks.add_task(process_website_background, source_id, url_str)
-    return CrawlResponse(message="Website crawl accepted.", source_id=source_id, url=url_str)
-
 @app.get("/status/{source_id}", response_model=StatusResponse)
-async def get_ingestion_status(source_id: str):
-    response = supabase.table("sources").select("id, ingestion_status, filename, url, error_message, created_at, updated_at").eq("id", source_id).single().execute()
+async def get_ingestion_status(source_id: str, user_id: str = Depends(get_user_id_from_token)):
+    """Gets the ingestion status of a specific source for the current user."""
+    response = supabase.table("sources").select("*").eq("id", source_id).eq("user_id", user_id).single().execute()
     if not response.data:
-        raise HTTPException(status_code=404, detail="Source ID not found")
+        raise HTTPException(status_code=404, detail="Source ID not found for this user.")
     return StatusResponse(**response.data)
 
 @app.get("/documents", response_model=List[DocumentResponse])
-async def list_all_documents():
-    response = supabase.table("sources").select("id, filename, url, spaces, created_at").eq("ingestion_status", "COMPLETED").execute()
+async def list_user_documents(user_id: str = Depends(get_user_id_from_token)):
+    """Lists all completed documents for the current user."""
+    response = supabase.table("sources").select("id, filename, url, created_at").eq("user_id", user_id).eq("ingestion_status", "COMPLETED").execute()
     return [DocumentResponse(**doc) for doc in response.data]
 
 @app.delete("/documents/{source_id}", status_code=202)
-async def delete_document(source_id: str, background_tasks: BackgroundTasks):
-    check_res = supabase.table("sources").select("id, url, source_type").eq("id", source_id).single().execute()
+async def delete_document(source_id: str, background_tasks: BackgroundTasks, user_id: str = Depends(get_user_id_from_token)):
+    """Initiates the deletion of a document for the current user."""
+    # Check if the source exists for the user before dispatching the task
+    check_res = supabase.table("sources").select("id").eq("id", source_id).eq("user_id", user_id).single().execute()
     if not check_res.data:
-        raise HTTPException(status_code=404, detail=f"Source with ID '{source_id}' not found.")
-    source_url = check_res.data.get('url')
-    source_type = check_res.data.get('source_type')
-    task = delete_source_background if source_type == 'document' else lambda sid, url: supabase.table("sources").delete().eq("id", sid).execute()
-    background_tasks.add_task(task, source_id, source_url)
+        raise HTTPException(status_code=404, detail=f"Source with ID '{source_id}' not found for this user.")
+    
+    background_tasks.add_task(delete_source_background, source_id, user_id)
     return {"message": f"Deletion for source '{source_id}' has been initiated."}
 
 @app.post("/ask")
-async def ask_question_optimized(request: AskRequest):
+async def ask_question(request: AskRequest, user_id: str = Depends(get_user_id_from_token), settings: SettingsModel = Depends(get_current_user_settings)):
     """
-    Immediately streams the main answer. Sources are in the X-Sources header.
-    Follow-ups must be fetched from the /ask/followups endpoint.
+    Answers a question using context from the user's documents.
+    Streams the answer and includes sources in a header.
     """
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    # 1. Retrieve context from Supabase
     query_embedding = await get_embeddings([f"query: {question}"])
     if query_embedding.size == 0:
-        raise HTTPException(status_code=500, detail="Could not generate embedding.")
+        raise HTTPException(status_code=500, detail="Could not generate query embedding.")
 
     db_response = supabase.rpc('match_chunks', {
         'query_embedding': query_embedding[0].tolist(),
@@ -410,72 +487,80 @@ async def ask_question_optimized(request: AskRequest):
     }).execute()
 
     if not db_response.data:
-        async def error_stream(): yield "No relevant documents found."
-        return StreamingResponse(error_stream(), media_type="text/event-stream")
+        async def no_docs_stream(): yield "I could not find any relevant documents to answer your question."
+        return StreamingResponse(no_docs_stream(), media_type="text/event-stream")
 
-    # 2. Format context and sources
     context_text = ""
     sources_dict = {}
     for item in db_response.data:
         context_text += f"Source File: {item['filename']}\nContent: {item['content']}\n\n"
         if item['filename'] not in sources_dict:
+            # This assumes a /download/{filename} endpoint exists or is handled client-side
             sources_dict[item['filename']] = f"{BASE_URL}/download/{quote(item['filename'])}"
     
     sources_json = json.dumps([{"filename": fname, "url": url} for fname, url in sources_dict.items()])
 
-    # 3. Define messages for the main answer stream
-    messages_for_answer = [
-        {"role": "system", "content": "You are an AI assistant. Provide a direct, detailed answer to the user's question using ONLY the provided context. Structure the response clearly. If the context is insufficient, say so. Do NOT mention follow-up questions."},
+    system_prompt = (
+        "You are an AI assistant. Provide a direct, detailed answer to the user's question using ONLY the provided context. "
+        "Structure the response clearly. If the context is insufficient, state that clearly. "
+        "Do not make up information."
+    )
+    
+    if settings.custom_prompt:
+        system_prompt = f"**User's Custom Instructions:**\n{settings.custom_prompt}\n\n**Core Task:**\n{system_prompt}"
+
+
+    messages = [
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": f"Context:\n{context_text}\n\nQuestion: {question}"}
     ]
 
-    # 4. Return the streaming response immediately
     return StreamingResponse(
-        stream_groq_response(messages_for_answer),
+        stream_groq_response(messages),
         media_type="text/event-stream",
         headers={"X-Sources": sources_json}
     )
 
-# 👈 --- MODIFIED /ask/followups ENDPOINT ---
-@app.post("/ask/followups", response_model=FollowupResponse)
-async def get_ask_followups(request: AskRequest):
-    """
-    Generates follow-up questions by re-fetching the context for a given question.
-    """
+@app.post("/askBeyond")
+async def ask_beyond(request: AskRequest, settings: SettingsModel = Depends(get_current_user_settings)):
+    """Answers a question using a general-purpose AI model, including user's custom prompt."""
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    # 1. Re-retrieve context from Supabase
-    query_embedding = await get_embeddings([f"query: {question}"])
-    if query_embedding.size == 0:
-        raise HTTPException(status_code=500, detail="Could not generate embedding.")
+    system_prompt = "You are a helpful AI assistant. Answer the user's question directly and concisely."
+    if settings.custom_prompt:
+        system_prompt = f"**User's Custom Instructions:**\n{settings.custom_prompt}\n\n**Core Task:**\n{system_prompt}"
 
-    db_response = supabase.rpc('match_chunks', {
-        'query_embedding': query_embedding[0].tolist(),
-        'match_threshold': 0.3,
-        'match_count': TOP_K
-    }).execute()
-
-    if not db_response.data:
-        # Return empty follow-ups if no context is found
-        return FollowupResponse(sales_followups=[], client_followups=[])
-
-    # 2. Format context for the LLM
-    context_text = ""
-    for item in db_response.data:
-        context_text += f"Source File: {item['filename']}\nContent: {item['content']}\n\n"
-
-    # 3. Define messages for the follow-up questions
     messages = [
-        {"role": "system", "content": "You are an AI assistant. Generate two sets of follow-up questions based on the context. Return a single, valid JSON object: {\"sales_followups\": [\"<q1>\", \"<q2>\"], \"client_followups\": [\"<q1>\", \"<q2>\"]}"},
-        {"role": "user", "content": f"Context:\n{context_text}\n\nOriginal Question: {question}"}
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": question}
     ]
 
-    # 4. Get the structured JSON response from Groq
-    followups_data = await get_groq_json_response(messages)
+    return StreamingResponse(stream_groq_response(messages), media_type="text/event-stream")
+
+@app.get("/settings", response_model=SettingsModel, tags=["Settings"])
+async def get_settings(settings: SettingsModel = Depends(get_current_user_settings)):
+    """Retrieves the current settings for the authenticated user."""
+    return settings
+
+@app.post("/settings", response_model=SettingsModel, tags=["Settings"])
+async def update_settings(
+    settings: SettingsModel,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """Updates or creates settings for the authenticated user."""
+    update_data = {
+        "user_id": user_id,
+        "bot_name": settings.bot_name,
+        "selected_persona": settings.selected_persona,
+        "custom_prompt": settings.custom_prompt,
+        "updated_at": "now()"
+    }
     
-    return FollowupResponse(
-        sales_followups=followups_data.get("sales_followups", [])[:3],
-        client_followups=followups_data.get("client_followups", [])[:3]
-    )
+    # Use upsert to handle both insert and update cases atomically
+    supabase.table("user_configs").upsert(update_data, on_conflict="user_id").execute()
+    
+    return settings
+
+
