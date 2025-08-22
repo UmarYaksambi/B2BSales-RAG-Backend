@@ -22,7 +22,7 @@ import numpy as np
 import tiktoken
 import torch
 from transformers import AutoTokenizer, AutoModel
-from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Header, Request
+from fastapi import FastAPI, HTTPException, UploadFile, File, BackgroundTasks, Depends, Header, Request, Form
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, HttpUrl
@@ -97,6 +97,8 @@ class DocumentResponse(BaseModel):
     filename: str
     url: str
     created_at: str
+    description: Optional[str] = None
+    spaces: Optional[List[str]] = Field(default_factory=list)
 
 class CrawlRequest(BaseModel):
     url: HttpUrl
@@ -112,6 +114,16 @@ class SettingsModel(BaseModel):
     bot_name: str = Field(default="SpikedAI", alias="botName")
     selected_persona: str = Field(default="balanced", alias="selectedPersona")
     custom_prompt: Optional[str] = Field(default="", alias="customPrompt")
+
+class UpdateSourceRequest(BaseModel):
+    description: Optional[str] = None
+    spaces: Optional[List[str]] = None 
+
+# Update the existing CrawlRequest model
+class CrawlRequest(BaseModel):
+    url: HttpUrl
+    description: Optional[str] = None
+    spaces: Optional[List[str]] = Field(default_factory=list)
 
 # --- Authentication & User Management ---
 async def get_user_id_from_token(request: Request) -> str:
@@ -475,11 +487,16 @@ def read_root():
 
 @app.post("/upload", response_model=UploadResponse, status_code=202, tags=["Document Management"])
 async def upload_document(
-    background_tasks: BackgroundTasks,
+    background_tasks: BackgroundTasks,  
+    user_id: str = Depends(get_user_id_from_token),
     file: UploadFile = File(...),
-    user_id: str = Depends(get_user_id_from_token)
+    description: Optional[str] = Form(None),
+    spaces: Optional[str] = Form(None) 
 ):
-    """Accepts a file upload, associates with a user, and starts background processing."""
+    """
+    Accepts a file upload with optional description and spaces (as a comma-separated string).
+    It associates the file with a user and starts background processing.
+    """
     original_filename = file.filename or "document"
     if Path(original_filename).suffix.lower() not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Unsupported file type.")
@@ -489,6 +506,8 @@ async def upload_document(
     if response.data:
         raise HTTPException(status_code=409, detail=f"Document '{original_filename}' already exists for this user.")
 
+    spaces_list = [s.strip() for s in spaces.split(',')] if spaces else []
+
     gcs_object_name = f"{GCS_DOCS_PREFIX}{user_id}/{uuid4()}_{original_filename}"
     gcs_url = f"gcs://{GCS_BUCKET_NAME}/{gcs_object_name}"
     
@@ -497,7 +516,9 @@ async def upload_document(
         "url": gcs_url,
         "source_type": "document",
         "ingestion_status": "PENDING",
-        "user_id": user_id
+        "user_id": user_id,
+        "description": description,
+        "spaces": spaces_list  
     }).execute()
     source_id = source_record.data[0]['id']
 
@@ -520,7 +541,7 @@ async def get_ingestion_status(source_id: str, user_id: str = Depends(get_user_i
 @app.get("/documents", response_model=List[DocumentResponse], tags=["Document Management"])
 async def list_user_documents(user_id: str = Depends(get_user_id_from_token)):
     """Lists all completed and indexed uploaded documents for the current user."""
-    response = supabase.table("sources").select("id, filename, url, created_at") \
+    response = supabase.table("sources").select("id, filename, url, created_at, description, spaces") \
         .eq("user_id", user_id) \
         .eq("source_type", "document") \
         .eq("ingestion_status", "COMPLETED") \
@@ -537,6 +558,35 @@ async def delete_document(source_id: str, background_tasks: BackgroundTasks, use
     
     background_tasks.add_task(delete_source_background, source_id, user_id)
     return {"message": f"Deletion for source '{source_id}' has been initiated."}
+
+@app.patch("/sources/{source_id}", status_code=200, tags=["Document Management"])
+async def update_source_metadata(
+    source_id: str,
+    request: UpdateSourceRequest,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """
+    Updates the description and/or spaces for a specific source.
+    The user must be the owner of the source.
+    """
+    # Create a dictionary with only the fields the user wants to update
+    update_data = request.dict(exclude_unset=True)
+
+    if not update_data:
+        raise HTTPException(status_code=400, detail="No update information provided. Please provide a 'description' or 'spaces'.")
+
+    # Automatically update the 'updated_at' timestamp
+    update_data["updated_at"] = "now()"
+
+    response = supabase.table("sources").update(update_data) \
+        .eq("id", source_id) \
+        .eq("user_id", user_id) \
+        .execute()
+
+    if not response.data:
+        raise HTTPException(status_code=404, detail="Source not found or you do not have permission to update it.")
+
+    return {"message": "Source updated successfully.", "updated_fields": response.data[0]}
 
 # --- Search AI --- #
 
@@ -648,8 +698,8 @@ async def crawl_website(
     user_id: str = Depends(get_user_id_from_token)
 ):
     """
-    Accepts a URL, fetches its content, and starts background processing to
-    chunk and embed the text, associating it with the user.
+    Accepts a URL with optional description and spaces. It fetches the content and 
+    starts background processing to chunk and embed the text.
     """
     url_str = str(request.url)
 
@@ -659,7 +709,6 @@ async def crawl_website(
         raise HTTPException(status_code=409, detail=f"URL '{url_str}' has already been indexed for this user.")
 
     try:
-        # 1. Fetch and Extract Text
         html_content = await fetch_html(url_str)
         if not html_content:
             raise HTTPException(status_code=400, detail="Could not retrieve content from the URL.")
@@ -668,24 +717,24 @@ async def crawl_website(
         if not text_content:
             raise HTTPException(status_code=400, detail="No extractable text found at the URL.")
 
-        # 2. Create a "source" record in Supabase
-        filename = urlparse(url_str).netloc  # Use the domain as the "filename"
+        filename = urlparse(url_str).netloc
         source_record = supabase.table("sources").insert({
             "filename": filename,
             "url": url_str,
             "source_type": "website",
             "ingestion_status": "PENDING",
-            "user_id": user_id
+            "user_id": user_id,
+            "description": request.description,
+            "spaces": request.spaces      
         }).execute()
         source_id = source_record.data[0]['id']
 
-        # 3. Start the background task
         background_tasks.add_task(process_website_background, source_id, user_id, url_str, text_content)
         
         return CrawlResponse(message="Website crawl accepted and is being processed.", source_id=source_id, url=url_str)
 
     except HTTPException as e:
-        raise e # Re-raise client-side errors
+        raise e
     except Exception as e:
         logger.error(f"Failed to initiate crawl for {url_str}: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred while trying to crawl the URL.")
@@ -693,7 +742,7 @@ async def crawl_website(
 @app.get("/websites", response_model=List[DocumentResponse], tags=["Website Management"])
 async def list_user_websites(user_id: str = Depends(get_user_id_from_token)):
     """Lists all completed and indexed crawled websites for the current user."""
-    response = supabase.table("sources").select("id, filename, url, created_at") \
+    response = supabase.table("sources").select("id, filename, url, created_at, description, spaces") \
         .eq("user_id", user_id) \
         .eq("source_type", "website") \
         .eq("ingestion_status", "COMPLETED") \
