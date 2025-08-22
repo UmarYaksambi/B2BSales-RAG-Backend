@@ -316,6 +316,31 @@ async def stream_groq_response(messages: List[dict]) -> AsyncGenerator[str, None
         logger.error(f"Groq stream failed: {e}", exc_info=True)
         yield "Error: Failed to get response from language model."
 
+async def fetch_html(url: str) -> str:
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36"
+        )
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            response = await client.get(url, headers=headers)
+            response.raise_for_status()
+            return response.text
+    except httpx.RequestError as e:
+        logger.error(f"Network error fetching {url}: {e}")
+        raise HTTPException(status_code=400, detail=f"Could not fetch the URL: {e}")
+
+def extract_text_from_html(html: str) -> str:
+    """Extracts clean text from HTML content."""
+    extracted_text = extract(html, include_comments=False, include_tables=True)
+    if extracted_text:
+        return extracted_text.strip()
+    # Fallback to BeautifulSoup if trafilatura fails
+    soup = BeautifulSoup(html, 'html.parser')
+    return soup.get_text(separator='\n', strip=True)
+
 # --- Background Processing Functions ---
 async def process_document_background(source_id: str, user_id: str, file_path_str: str, gcs_object_name: str):
     """
@@ -399,13 +424,56 @@ async def delete_source_background(source_id: str, user_id: str):
     except Exception as e:
         logger.error(f"[{source_id}] An error occurred during background deletion: {e}", exc_info=True)
 
-# --- API Endpoints ---
+async def process_website_background(source_id: str, user_id: str, url: str, text_content: str):
+    """
+    Background task to process a crawled website: create chunks, generate embeddings,
+    and insert into Supabase.
+    """
+    try:
+        logger.info(f"[{source_id}] Starting background processing for URL '{url}' for user '{user_id}'.")
+        supabase.table("sources").update({"ingestion_status": "PROCESSING"}).eq("id", source_id).execute()
+
+        # 1. Create Chunks
+        text_chunks = chunk_text(text_content)
+        if not text_chunks:
+            raise ValueError("Crawled content yielded no text chunks.")
+        logger.info(f"[{source_id}] Text from {url} split into {len(text_chunks)} chunks.")
+
+        # 2. Generate Embeddings and Insert in Batches
+        total_chunks = len(text_chunks)
+        for i in range(0, total_chunks, CHUNK_INSERT_BATCH_SIZE):
+            batch_chunks = text_chunks[i:i + CHUNK_INSERT_BATCH_SIZE]
+            embeddings = await get_embeddings(batch_chunks)
+            
+            chunks_to_insert = [
+                {
+                    "source_id": source_id,
+                    "content": chunk,
+                    "embedding": embedding.tolist()
+                } for chunk, embedding in zip(batch_chunks, embeddings)
+            ]
+            
+            supabase.table("chunks").insert(chunks_to_insert).execute()
+            logger.info(f"[{source_id}] Inserted batch {i//CHUNK_INSERT_BATCH_SIZE + 1}/{(total_chunks + CHUNK_INSERT_BATCH_SIZE - 1)//CHUNK_INSERT_BATCH_SIZE}")
+
+        supabase.table("sources").update({"ingestion_status": "COMPLETED", "updated_at": "now()"}).eq("id", source_id).execute()
+        logger.info(f"[{source_id}] Processing for {url} completed successfully.")
+
+    except Exception as e:
+        logger.error(f"[{source_id}] Background processing failed for {url}: {e}", exc_info=True)
+        error_message = f"An unexpected error occurred: {traceback.format_exc()}"
+        supabase.table("sources").update({"ingestion_status": "FAILED", "error_message": error_message}).eq("id", source_id).execute()
+
+# --- API Endpoints --- #
+
 @app.get("/", summary="Health Check", tags=["System"])
 def read_root():
     """Provides a simple health check endpoint."""
     return {"status": "SpikedAI backend API is online and running."}
 
-@app.post("/upload", response_model=UploadResponse, status_code=202)
+# --- Document Management --- #
+
+@app.post("/upload", response_model=UploadResponse, status_code=202, tags=["Document Management"])
 async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
@@ -441,7 +509,7 @@ async def upload_document(
     
     return UploadResponse(message="File upload accepted.", source_id=source_id, filename=original_filename)
 
-@app.get("/status/{source_id}", response_model=StatusResponse)
+@app.get("/status/{source_id}", response_model=StatusResponse, tags=["Document Management"])
 async def get_ingestion_status(source_id: str, user_id: str = Depends(get_user_id_from_token)):
     """Gets the ingestion status of a specific source for the current user."""
     response = supabase.table("sources").select("*").eq("id", source_id).eq("user_id", user_id).single().execute()
@@ -449,13 +517,17 @@ async def get_ingestion_status(source_id: str, user_id: str = Depends(get_user_i
         raise HTTPException(status_code=404, detail="Source ID not found for this user.")
     return StatusResponse(**response.data)
 
-@app.get("/documents", response_model=List[DocumentResponse])
+@app.get("/documents", response_model=List[DocumentResponse], tags=["Document Management"])
 async def list_user_documents(user_id: str = Depends(get_user_id_from_token)):
-    """Lists all completed documents for the current user."""
-    response = supabase.table("sources").select("id, filename, url, created_at").eq("user_id", user_id).eq("ingestion_status", "COMPLETED").execute()
+    """Lists all completed and indexed uploaded documents for the current user."""
+    response = supabase.table("sources").select("id, filename, url, created_at") \
+        .eq("user_id", user_id) \
+        .eq("source_type", "document") \
+        .eq("ingestion_status", "COMPLETED") \
+        .execute()
     return [DocumentResponse(**doc) for doc in response.data]
 
-@app.delete("/documents/{source_id}", status_code=202)
+@app.delete("/documents/{source_id}", status_code=202, tags=["Document Management"])
 async def delete_document(source_id: str, background_tasks: BackgroundTasks, user_id: str = Depends(get_user_id_from_token)):
     """Initiates the deletion of a document for the current user."""
     # Check if the source exists for the user before dispatching the task
@@ -466,7 +538,9 @@ async def delete_document(source_id: str, background_tasks: BackgroundTasks, use
     background_tasks.add_task(delete_source_background, source_id, user_id)
     return {"message": f"Deletion for source '{source_id}' has been initiated."}
 
-@app.post("/ask")
+# --- Search AI --- #
+
+@app.post("/ask", tags=["Search AI"])
 async def ask_question(request: AskRequest, user_id: str = Depends(get_user_id_from_token), settings: SettingsModel = Depends(get_current_user_settings)):
     """
     Answers a question using context from the user's documents.
@@ -521,7 +595,7 @@ async def ask_question(request: AskRequest, user_id: str = Depends(get_user_id_f
         headers={"X-Sources": sources_json}
     )
 
-@app.post("/askBeyond")
+@app.post("/askBeyond", tags=["Search AI"])
 async def ask_beyond(request: AskRequest, settings: SettingsModel = Depends(get_current_user_settings)):
     """Answers a question using a general-purpose AI model, including user's custom prompt."""
     question = request.question.strip()
@@ -538,6 +612,8 @@ async def ask_beyond(request: AskRequest, settings: SettingsModel = Depends(get_
     ]
 
     return StreamingResponse(stream_groq_response(messages), media_type="text/event-stream")
+
+# --- Settings --- #
 
 @app.get("/settings", response_model=SettingsModel, tags=["Settings"])
 async def get_settings(settings: SettingsModel = Depends(get_current_user_settings)):
@@ -563,4 +639,63 @@ async def update_settings(
     
     return settings
 
+# --- Web Crawlers --- #
 
+@app.post("/crawl", response_model=CrawlResponse, status_code=202, tags=["Website Management"])
+async def crawl_website(
+    request: CrawlRequest,
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """
+    Accepts a URL, fetches its content, and starts background processing to
+    chunk and embed the text, associating it with the user.
+    """
+    url_str = str(request.url)
+
+    # Check if this URL has already been crawled by the user
+    response = supabase.table("sources").select("id").eq("url", url_str).eq("user_id", user_id).execute()
+    if response.data:
+        raise HTTPException(status_code=409, detail=f"URL '{url_str}' has already been indexed for this user.")
+
+    try:
+        # 1. Fetch and Extract Text
+        html_content = await fetch_html(url_str)
+        if not html_content:
+            raise HTTPException(status_code=400, detail="Could not retrieve content from the URL.")
+        
+        text_content = extract_text_from_html(html_content)
+        if not text_content:
+            raise HTTPException(status_code=400, detail="No extractable text found at the URL.")
+
+        # 2. Create a "source" record in Supabase
+        filename = urlparse(url_str).netloc  # Use the domain as the "filename"
+        source_record = supabase.table("sources").insert({
+            "filename": filename,
+            "url": url_str,
+            "source_type": "website",
+            "ingestion_status": "PENDING",
+            "user_id": user_id
+        }).execute()
+        source_id = source_record.data[0]['id']
+
+        # 3. Start the background task
+        background_tasks.add_task(process_website_background, source_id, user_id, url_str, text_content)
+        
+        return CrawlResponse(message="Website crawl accepted and is being processed.", source_id=source_id, url=url_str)
+
+    except HTTPException as e:
+        raise e # Re-raise client-side errors
+    except Exception as e:
+        logger.error(f"Failed to initiate crawl for {url_str}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred while trying to crawl the URL.")
+
+@app.get("/websites", response_model=List[DocumentResponse], tags=["Website Management"])
+async def list_user_websites(user_id: str = Depends(get_user_id_from_token)):
+    """Lists all completed and indexed crawled websites for the current user."""
+    response = supabase.table("sources").select("id, filename, url, created_at") \
+        .eq("user_id", user_id) \
+        .eq("source_type", "website") \
+        .eq("ingestion_status", "COMPLETED") \
+        .execute()
+    return [DocumentResponse(**doc) for doc in response.data]
