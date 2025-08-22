@@ -2227,8 +2227,8 @@ async def generate_quiz_llm(request: GenerateQuestionsRequest):
     except Exception as e:
         print(f"Quiz generation error: {str(e)}")
         raise HTTPException(status_code=500, detail="Failed to generate quiz.")
- 
-# --- Sentiment Analysis --- #
+    
+ # --- Sentiment Analysis --- #
 
 # ===== DATA MODELS =====
 class TranscriptSegment(BaseModel):
@@ -2519,75 +2519,66 @@ MEDPIC_PATTERNS = {
 }
 
 
-# ===== REAL TRANSCRIPT FETCHING =====
-# ===== REAL TRANSCRIPT FETCHING =====
+# ===== ENHANCED REAL TRANSCRIPT FETCHING =====
 async def fetch_real_transcript(platform: str, meeting_id: str) -> Optional[Transcript]:
     """
-    Fetch real transcript data from main backend with fallback to Vexa API
-    Supports both Google Meet and Hotmic platforms
+    Fetch real transcript data supporting both google_meet and hotmic platforms
+    - google_meet: Uses Vexa API integration with main backend fallback
+    - hotmic: Uses internal app.state storage
     """
     
-    # Try fetching from main backend first (includes auth headers)
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            if platform == "hotmic":
-                response = await client.get(f"{BASE_URL}/hotmic/transcript/{meeting_id}")
-            else:
-                response = await client.get(f"{BASE_URL}/transcripts/{platform}/{meeting_id}")
-            
-            if response.status_code == 200:
-                data = response.json()
-                
-                logger.info(f"Main Backend Response Keys: {list(data.keys())}")
-                logger.info(f"Main Backend Response: {json.dumps(data, indent=2)[:500]}...")
-
-                # Handle meeting_id mapping
-                if 'native_meeting_id' in data and 'meeting_id' not in data:
-                    data['meeting_id'] = data['native_meeting_id']
-                elif 'meeting_id' not in data:
-                    data['meeting_id'] = meeting_id 
-
-                # Ensure segments have required fields
-                if 'segments' in data and data['segments']:
-                    for i, segment in enumerate(data['segments']):
-                        if 'id' not in segment or segment['id'] is None:
-                            segment['id'] = i + 1
-                        if 'created_at' not in segment or segment['created_at'] is None:
-                            segment['created_at'] = segment.get('absolute_start_time', datetime.now().isoformat())
-                        if 'speaker' not in segment:
-                            segment['speaker'] = "Unknown"
-                
-                logger.info(f"Successfully fetched {len(data.get('segments', []))} segments from main backend")
-                return Transcript(**data)
-            else:
-                logger.warning(f"Main backend returned {response.status_code} for {platform}/{meeting_id}")
-                
-    except Exception as e:
-        logger.error(f"Error fetching from main backend: {e}")
-    
-    # Fallback: Try direct Vexa API if we have the key (only for non-hotmic platforms)
-    if VEXA_API_KEY and platform != "hotmic":
-        if not VEXA_API_KEY:
-            logger.error("VEXA_API_KEY not configured")
-            return None
-        
+    if platform == "hotmic":
+        # Handle HotMic platform using internal app.state storage
         try:
-            headers = {
-                "X-API-Key": VEXA_API_KEY,
-                "Content-Type": "application/json"
+            if not hasattr(app.state, 'hotmic_transcripts'):
+                logger.warning(f"No hotmic transcripts storage found for meeting {meeting_id}")
+                return None
+            
+            segments = app.state.hotmic_transcripts.get(meeting_id, [])
+            if not segments:
+                logger.warning(f"No hotmic transcript segments found for meeting {meeting_id}")
+                return None
+            
+            # Convert hotmic segments to proper Transcript format
+            transcript_data = {
+                "id": 1,
+                "platform": "hotmic",
+                "meeting_id": meeting_id,
+                "constructed_meeting_url": f"hotmic://{meeting_id}",
+                "status": "recording" if segments else "idle",
+                "start_time": segments[0]["absolute_start_time"] if segments else datetime.now().isoformat(),
+                "end_time": None,
+                "segments": segments
             }
             
+            # Ensure segments have required fields for sentiment analysis
+            for i, segment in enumerate(transcript_data["segments"]):
+                if 'id' not in segment or segment['id'] is None:
+                    segment['id'] = i + 1
+                if 'created_at' not in segment or segment['created_at'] is None:
+                    segment['created_at'] = segment.get('absolute_start_time', datetime.now().isoformat())
+                if 'speaker' not in segment:
+                    segment['speaker'] = "Unknown"
+            
+            logger.info(f"Successfully fetched {len(segments)} segments from HotMic for meeting {meeting_id}")
+            return Transcript(**transcript_data)
+            
+        except Exception as e:
+            logger.error(f"Error fetching HotMic transcript: {e}")
+            return None
+    
+    elif platform == "google_meet":
+        # Handle Google Meet platform using Vexa API
+        try:
+            # Try fetching from main backend first (includes auth headers)
             async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.get(
-                    f"{VEXA_API_BASE_URL}/transcripts/{platform}/{meeting_id}",
-                    headers=headers
-                )
+                response = await client.get(f"{BASE_URL}/transcripts/{platform}/{meeting_id}")
                 
                 if response.status_code == 200:
                     data = response.json()
                     
-                    logger.info(f"VEXA API Response Keys: {list(data.keys())}")
-                    logger.info(f"VEXA API Response: {json.dumps(data, indent=2)[:500]}...")
+                    logger.info(f"Main Backend Response Keys: {list(data.keys())}")
+                    logger.info(f"Main Backend Response: {json.dumps(data, indent=2)[:500]}...")
 
                     # Handle meeting_id mapping
                     if 'native_meeting_id' in data and 'meeting_id' not in data:
@@ -2605,13 +2596,62 @@ async def fetch_real_transcript(platform: str, meeting_id: str) -> Optional[Tran
                             if 'speaker' not in segment:
                                 segment['speaker'] = "Unknown"
                     
-                    logger.info(f"Successfully fetched {len(data.get('segments', []))} segments from Vexa API")
+                    logger.info(f"Successfully fetched {len(data.get('segments', []))} segments from main backend")
                     return Transcript(**data)
                 else:
-                    logger.warning(f"Vexa API returned {response.status_code}: {response.text}")
+                    logger.warning(f"Main backend returned {response.status_code} for {platform}/{meeting_id}")
                     
         except Exception as e:
-            logger.error(f"Error fetching from Vexa API: {e}")
+            logger.error(f"Error fetching from main backend: {e}")
+        
+        # Fallback: Try direct Vexa API if we have the key
+        if VEXA_API_KEY:
+            try:
+                headers = {
+                    "X-API-Key": VEXA_API_KEY,
+                    "Content-Type": "application/json"
+                }
+                
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    response = await client.get(
+                        f"{VEXA_API_BASE_URL}/transcripts/{platform}/{meeting_id}",
+                        headers=headers
+                    )
+                    
+                    if response.status_code == 200:
+                        data = response.json()
+                        
+                        logger.info(f"VEXA API Response Keys: {list(data.keys())}")
+                        logger.info(f"VEXA API Response: {json.dumps(data, indent=2)[:500]}...")
+
+                        # Handle meeting_id mapping
+                        if 'native_meeting_id' in data and 'meeting_id' not in data:
+                            data['meeting_id'] = data['native_meeting_id']
+                        elif 'meeting_id' not in data:
+                            data['meeting_id'] = meeting_id 
+
+                        # Ensure segments have required fields
+                        if 'segments' in data and data['segments']:
+                            for i, segment in enumerate(data['segments']):
+                                if 'id' not in segment or segment['id'] is None:
+                                    segment['id'] = i + 1
+                                if 'created_at' not in segment or segment['created_at'] is None:
+                                    segment['created_at'] = segment.get('absolute_start_time', datetime.now().isoformat())
+                                if 'speaker' not in segment:
+                                    segment['speaker'] = "Unknown"
+                        
+                        logger.info(f"Successfully fetched {len(data.get('segments', []))} segments from Vexa API")
+                        return Transcript(**data)
+                    else:
+                        logger.warning(f"Vexa API returned {response.status_code}: {response.text}")
+                        
+            except Exception as e:
+                logger.error(f"Error fetching from Vexa API: {e}")
+        else:
+            logger.error("VEXA_API_KEY not configured for Google Meet fallback")
+    
+    else:
+        logger.error(f"Unsupported platform: {platform}")
     
     return None
 
@@ -2639,12 +2679,15 @@ async def query_groq(messages: List[dict]) -> str:
         logger.error(f"Groq query failed: {e}")
         return "Analysis unavailable due to API error"
 
+MEDPIC_NAVIGATION_STATE = {}  # Add this at the top with other global variables
+
 # ===== SENTIMENT ANALYZER CLASS =====
 class SentimentAnalyzer:
     def __init__(self):
         self.alert_counter = 0
         self.recent_alerts = []
         self.persistent_medpic_data = {}
+        self.medpic_navigation_state = {}
 
     def _is_duplicate_alert(self, phrase: str, speaker: str, timestamp: str) -> bool:
         """Check if similar alert was sent in the past 3 minutes"""
@@ -3083,38 +3126,40 @@ class SentimentAnalyzer:
         # Build conversation for LLM analysis
         meaningful_segments = [
             s for s in segments 
-            if s.speaker and 'spiked' not in s.speaker.lower() and len(s.text.strip()) > 10
+            if s.speaker and 'spiked' not in s.speaker.lower() and len(s.text.strip()) > 15
         ]
         
         if not meaningful_segments:
             return MedpicProgress()
 
+        # ✅ IMPROVED: Use last 100 segments instead of 50 for better context
+        recent_segments = meaningful_segments[-100:] if len(meaningful_segments) > 100 else meaningful_segments
+        
+        # Build conversation with segment indices for better tracking
         conversation = "\n".join([
             f"[{i}] {s.speaker}: {s.text}" 
-            for i, s in enumerate(meaningful_segments[:50])  # Limit for API
+            for i, s in enumerate(recent_segments)
         ])
         
         system_prompt = """Analyze this sales conversation for MEDPIC qualification progress.
 
+    MEDPIC Categories:
+    - METRICS: ROI, KPIs, success metrics, cost savings
+    - ECONOMIC_BUYER: Budget authority, decision maker
+    - DECISION_CRITERIA: Requirements, evaluation criteria
+    - DECISION_PROCESS: Timeline, approval steps
+    - IDENTIFY_PAIN: Current problems, challenges
+    - CHAMPION: Internal advocate, supporter
 
-MEDPIC Categories:
-- METRICS: ROI, KPIs, success metrics, cost savings
-- ECONOMIC_BUYER: Budget authority, decision maker
-- DECISION_CRITERIA: Requirements, evaluation criteria
-- DECISION_PROCESS: Timeline, approval steps
-- IDENTIFY_PAIN: Current problems, challenges
-- CHAMPION: Internal advocate, supporter
-
-Return JSON format:
-{
-  "metrics": {"discussed": true/false, "qna_pairs": [{"question": "...", "answer": "...", "segment_range": [0, 2]}]},
-  "economic_buyer": {"discussed": true/false, "qna_pairs": [...]},
-  "decision_criteria": {"discussed": true/false, "qna_pairs": [...]},
-  "decision_process": {"discussed": true/false, "qna_pairs": [...]},
-  "identify_pain": {"discussed": true/false, "qna_pairs": [...]},
-  "champion": {"discussed": true/false, "qna_pairs": [...]}
-}"""
-
+    Return JSON format:
+    {
+    "metrics": {"discussed": true/false, "qna_pairs": [{"question": "...", "answer": "...", "segment_range": [0, 2]}]},
+    "economic_buyer": {"discussed": true/false, "qna_pairs": [...]},
+    "decision_criteria": {"discussed": true/false, "qna_pairs": [...]},
+    "decision_process": {"discussed": true/false, "qna_pairs": [...]},
+    "identify_pain": {"discussed": true/false, "qna_pairs": [...]},
+    "champion": {"discussed": true/false, "qna_pairs": [...]}
+    }"""
 
         try:
             messages = [
@@ -3149,7 +3194,6 @@ Return JSON format:
             
             qna_pairs = category_data.get("qna_pairs", [])
             for qna_data in qna_pairs:
-
                 # ✅ Safe handling of None values
                 try:
                     qna = MedpicQnA(
@@ -3165,7 +3209,6 @@ Return JSON format:
                 except Exception as e:
                     logger.error(f"Error creating MedpicQnA object: {e}")
                     continue
-
             
             if category.qna_list:
                 category.current_qna_index = len(category.qna_list) - 1
@@ -3198,9 +3241,7 @@ Return JSON format:
 analyzer = SentimentAnalyzer()
 acknowledged_alerts = set()
 
-# --- API Endpoints --- #
-
-# ===== RESOLVED SENTIMENT ANALYSIS API ENDPOINTS =====
+# ===== PLATFORM-AWARE API ENDPOINTS =====
 
 @app.get("/sentiment/analysis/{platform}/{meeting_id}", response_model=SentimentAnalysisResponse, tags=["Sentiment Analysis"])
 async def get_sentiment_analysis(platform: str, meeting_id: str):
@@ -3210,7 +3251,7 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
     """
     try:
         # Get transcript data from appropriate source
-        transcript_data = await fetch_real_transcript(meeting_id)  # Updated function call
+        transcript_data = await fetch_real_transcript(platform, meeting_id)
         
         if not transcript_data or not transcript_data.segments:
             logger.warning(f"No transcript segments found for {platform}/{meeting_id}")
@@ -3257,7 +3298,7 @@ async def get_sentiment_analysis(platform: str, meeting_id: str):
 @app.get("/sentiment/participants/{platform}/{meeting_id}")
 async def get_participant_cards_only(platform: str, meeting_id: str):
     """Get only participant status cards"""
-    transcript_data = await fetch_real_transcript(meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
     if not transcript_data or not transcript_data.segments:
         return {"participant_cards": []}
     participant_cards = analyzer.analyze_participant_cards(transcript_data.segments)
@@ -3267,7 +3308,7 @@ async def get_participant_cards_only(platform: str, meeting_id: str):
 @app.get("/sentiment/health/{platform}/{meeting_id}")
 async def get_conversation_health_only(platform: str, meeting_id: str):
     """Get only conversation health score"""
-    transcript_data = await fetch_real_transcript(meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
     if not transcript_data or not transcript_data.segments:
         return {"conversation_health": ConversationHealth(
             overall_score=50.0, health_status="neutral", risk_factors=[], 
@@ -3281,7 +3322,7 @@ async def get_conversation_health_only(platform: str, meeting_id: str):
 @app.get("/sentiment/alerts/{platform}/{meeting_id}")
 async def get_critical_alerts_only(platform: str, meeting_id: str):
     """Get only critical alerts"""
-    transcript_data = await fetch_real_transcript(meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
     if not transcript_data or not transcript_data.segments:
         return {"critical_alerts": []}
     alerts = analyzer.analyze_critical_alerts(transcript_data.segments)
@@ -3291,7 +3332,7 @@ async def get_critical_alerts_only(platform: str, meeting_id: str):
 @app.get("/sentiment/engagement/{platform}/{meeting_id}")
 async def get_engagement_scores_only(platform: str, meeting_id: str):
     """Get only engagement scores"""
-    transcript_data = await fetch_real_transcript(meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
     if not transcript_data or not transcript_data.segments:
         return {"engagement_scores": []}
     engagement = analyzer.analyze_engagement_scores(transcript_data.segments)
@@ -3316,7 +3357,7 @@ async def options_medpic(platform: str, meeting_id: str):
 async def get_medpic_progress_only(platform: str, meeting_id: str):
     """Get only MEDPIC progress"""
     try:
-        transcript_data = await fetch_real_transcript(meeting_id)
+        transcript_data = await fetch_real_transcript(platform, meeting_id)
         if not transcript_data or not transcript_data.segments:
             response_data = {"medpic_progress": MedpicProgress().dict()}
         else:
@@ -3347,7 +3388,7 @@ async def get_medpic_progress_only(platform: str, meeting_id: str):
 @app.get("/sentiment/buying-signals/{platform}/{meeting_id}", tags=["Sentiment Analysis"])
 async def get_buying_signals_only(platform: str, meeting_id: str):
     """Get only buying signals"""
-    transcript_data = await fetch_real_transcript(meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
     if not transcript_data or not transcript_data.segments:
         return {"buying_signals": {"total_score": 0, "signals_by_type": {}, "trend": "neutral", "recent_signals": [], "signal_count": 0}}
     buying_signals = analyzer.analyze_buying_signals(transcript_data.segments)
@@ -3357,7 +3398,7 @@ async def get_buying_signals_only(platform: str, meeting_id: str):
 @app.post("/sentiment/medpic/{platform}/{meeting_id}/navigate/{category}/{direction}")
 async def navigate_medpic_qna(platform: str, meeting_id: str, category: str, direction: str):
     """Navigate through MEDPIC Q&A pairs"""
-    transcript_data = await fetch_real_transcript(meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
     if not transcript_data or not transcript_data.segments:
         return {"message": f"No transcript data found for {platform}/{meeting_id}", "current_index": 0}
         
@@ -3389,7 +3430,7 @@ async def navigate_medpic_qna(platform: str, meeting_id: str, category: str, dir
 @app.get("/sentiment/medpic/{platform}/{meeting_id}/summary")
 async def get_medpic_summary(platform: str, meeting_id: str):
     """Get MEDPIC summary"""
-    transcript_data = await fetch_real_transcript(meeting_id)
+    transcript_data = await fetch_real_transcript(platform, meeting_id)
     if not transcript_data or not transcript_data.segments:
         return {"error": "No transcript data found"}
         
@@ -3911,7 +3952,7 @@ class QuestionRequest(BaseModel):
 
 @app.post("/detect-question-new")
 async def detect_question_new(request: QuestionRequest):
-
+    try:
         model = ChatOpenAI(model="gpt-4o")
 
         system_message = SystemMessage(content=SYS_PROMPT)
@@ -4061,6 +4102,5 @@ async def handle_chat(request: ChatRequest):
 
         
     except Exception as e:
-
 
         raise HTTPException(status_code=500, detail=str(e))
