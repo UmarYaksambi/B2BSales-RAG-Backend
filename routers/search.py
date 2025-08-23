@@ -9,13 +9,12 @@ from fastapi.responses import StreamingResponse
 
 from core.config import get_g_vars, TOP_K, BASE_URL, OPENAI_CHAT_MODEL
 from core.dependencies import get_user_id_from_token, get_current_user_settings
-from core.prompts import SEARCH_SYSTEM_PROMPT, SEARCH_BEYOND_BASE_SYSTEM_PROMPT
-from models.schemas import AskRequest, SettingsModel, AskBeyondResponse
-from services.ai_helpers import get_embeddings, stream_groq_response, get_openai_client
+from core.prompts import SEARCH_SYSTEM_PROMPT, SEARCH_BEYOND_BASE_SYSTEM_PROMPT, FOLLOWUP_SYSTEM_PROMPT
+from models.schemas import AskRequest, SettingsModel, AskBeyondResponse, FollowupRequest, FollowupResponse, FollowupQuestions
+from services.ai_helpers import get_embeddings, stream_groq_response, get_openai_client, call_groq_llm
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Search AI"])
-
 
 @router.post("/ask")
 async def ask_question(
@@ -26,18 +25,12 @@ async def ask_question(
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
     question = request.question.strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="Question cannot be empty.")
-
     query_embedding = await get_embeddings([f"query: {question}"])
-    if query_embedding.size == 0:
-        raise HTTPException(status_code=500, detail="Could not generate query embedding.")
-
     db_response = supabase.rpc('match_chunks', {
         'query_embedding': query_embedding[0].tolist(),
         'match_threshold': 0.3,
         'match_count': TOP_K,
-        'p_user_id': user_id 
+        'p_user_id': user_id
     }).execute()
 
     if not db_response.data:
@@ -45,13 +38,20 @@ async def ask_question(
         return StreamingResponse(no_docs_stream(), media_type="text/event-stream")
 
     context_text = ""
-    sources_dict = {}
+    unique_sources = {}
     for item in db_response.data:
         context_text += f"Source File: {item['filename']}\nContent: {item['content']}\n\n"
-        if item['filename'] not in sources_dict:
-            sources_dict[item['filename']] = f"{BASE_URL}/download/{quote(item['filename'])}"
-    
-    sources_json = json.dumps([{"filename": fname, "url": url} for fname, url in sources_dict.items()])
+        
+        source_id = item['source_id']
+        if source_id not in unique_sources:
+            unique_sources[source_id] = {
+                "filename": item['filename'],
+                "url": item['url'],
+                "source_id": source_id
+            }
+
+    sources_list = list(unique_sources.values())
+    sources_json = json.dumps(sources_list)
 
     system_prompt = SEARCH_SYSTEM_PROMPT
     if settings.custom_prompt:
@@ -67,6 +67,68 @@ async def ask_question(
         media_type="text/event-stream",
         headers={"X-Sources": sources_json}
     )
+
+@router.post("/followup", response_model=FollowupResponse, summary="Generate follow-up questions from context")
+async def get_followup_questions(
+    request: FollowupRequest,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    """
+    Takes a question, finds relevant context from documents, and generates
+    two sets of follow-up questions based on that context.
+    """
+    g_vars = get_g_vars()
+    supabase = g_vars["supabase"]
+    question = request.question.strip()
+
+    # --- Step 1: Get Context from Database ---
+    query_embedding = await get_embeddings([f"query: {question}"])
+    if query_embedding.size == 0:
+        raise HTTPException(status_code=500, detail="Could not generate query embedding.")
+
+    db_response = supabase.rpc('match_chunks', {
+        'query_embedding': query_embedding[0].tolist(),
+        'match_threshold': 0.3,
+        'match_count': TOP_K,
+        'p_user_id': user_id
+    }).execute()
+
+    if not db_response.data:
+        # Per the rules, return empty lists if no context is found.
+        return FollowupResponse(followUps=FollowupQuestions(salesFollowupQuestions=[], clientFollowupQuestions=[]))
+
+    context_text = "\n\n".join([item['content'] for item in db_response.data])
+
+    # --- Step 2: Generate Follow-up Questions ---
+    followup_prompt = f"""
+    **Original Question:**
+    {question}
+
+    **Context:**
+    {context_text}
+
+    Based on the rules, generate the JSON object with follow-up questions.
+    """
+
+    try:
+        response_str = await call_groq_llm(followup_prompt, FOLLOWUP_SYSTEM_PROMPT, max_tokens=1024, is_json=True)
+        response_data = json.loads(response_str)
+
+        sales_questions = response_data.get("salesFollowupQuestions", [])
+        client_questions = response_data.get("clientFollowupQuestions", [])
+
+        return FollowupResponse(
+            followUps=FollowupQuestions(
+                salesFollowupQuestions=sales_questions,
+                clientFollowupQuestions=client_questions
+            )
+        )
+    except (ValueError, json.JSONDecodeError) as e:
+        logger.error(f"Failed to parse followup questions from LLM: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Error processing follow-up questions from AI model.")
+    except Exception as e:
+        logger.error(f"An unexpected error occurred in get_followup_questions: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="An internal server error occurred.")
 
 @router.post("/askBeyond", response_model=AskBeyondResponse, summary="Ask a question with web search")
 async def ask_beyond(

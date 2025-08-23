@@ -66,6 +66,16 @@ class AskBeyondResponse(BaseModel):
     answer: str
     question: str
 
+class FollowupRequest(BaseModel):
+    question: str
+
+class FollowupQuestions(BaseModel):
+    sales_followup: List[str] = Field(..., alias="salesFollowupQuestions")
+    client_followup: List[str] = Field(..., alias="clientFollowupQuestions")
+
+class FollowupResponse(BaseModel):
+    follow_ups: FollowupQuestions = Field(..., alias="followUps")
+
 # --- Settings Models ---
 class SettingsModel(BaseModel):
     bot_name: str = Field(default="SpikedAI", alias="botName")
