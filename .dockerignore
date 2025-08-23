@@ -51,3 +51,7 @@ testing/
 AddWhileTesting.txt
 vector_store/
 checkpoint.py
+app.py
+cors.json
+testing.py
+NotForNow.txt

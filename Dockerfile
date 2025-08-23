@@ -1,37 +1,71 @@
-# Use an official Python runtime as a base image
-FROM python:3.10-slim
+# ---- Stage 1: Builder ----
+# Use NVIDIA's CUDA 12.1 development image (includes build tools)
+FROM nvidia/cuda:12.1.1-cudnn8-devel-ubuntu22.04 as builder
 
-# Set the working directory in the container
-WORKDIR /app
+# Prevent interactive prompts during installation
+ENV DEBIAN_FRONTEND=noninteractive
 
-# Install system-level dependencies needed for OCR, PDF conversion, and graphics
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install Python 3.11 and system dependencies
+RUN apt-get update && apt-get install -y \
+    python3.11 \
+    python3-pip \
     tesseract-ocr \
     poppler-utils \
-    libgl1 \
-    libglx-mesa0 \
-    libgomp1 \
-    ffmpeg \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+    build-essential \
+    libgl1-mesa-glx \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/python3.11 /usr/bin/python
 
-# Add the system binary path to ensure installed tools are in PATH
-ENV PATH="/usr/local/bin:$PATH"
+WORKDIR /app
 
-# Best practice: install PyTorch CPU-only separately for stability and smaller image size
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+COPY requirements.txt .
 
-# Copy and install Python dependencies
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# --- INSTALLATION ---
+# 1. Install PyTorch with the correct index URL for CUDA 12.1
+RUN pip install torch==2.2.2 torchvision==0.17.2 torchaudio==2.2.2 --extra-index-url https://download.pytorch.org/whl/cu121
 
-# Ensure multipart support for FastAPI file uploads
-RUN pip install --no-cache-dir python-multipart
+# 2. Pre-compile the rest of the packages into wheels
+RUN pip wheel --no-cache-dir --wheel-dir /app/wheels -r requirements.txt
 
-# Copy application code into the container
-COPY . .
 
-# Document the port the container listens on
+# ---- Stage 2: Final Image ----
+# Use the smaller NVIDIA CUDA runtime image
+FROM nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install Python 3.11 and runtime system dependencies
+RUN apt-get update && apt-get install -y \
+    python3.11 \
+    python3-pip \
+    tesseract-ocr \
+    poppler-utils \
+    libgl1-mesa-glx \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/bin/python3.11 /usr/bin/python
+
+ENV PYTHONUNBUFFERED=1
+ENV APP_ENV=development
+ENV NVIDIA_VISIBLE_DEVICES=all
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+WORKDIR /app
+
+# --- CORRECTED INSTALLATION ---
+# 1. Install PyTorch directly in the final image as well. This is more reliable than copying.
+RUN pip install torch==2.2.2 torchvision==0.17.2 torchaudio==2.2.2 --extra-index-url https://download.pytorch.org/whl/cu121
+
+# 2. Copy and install the pre-built wheels for the other packages
+COPY --from=builder /app/wheels /wheels
+RUN pip install --no-cache /wheels/*
+
+# Copy the application source code
+COPY ./main.py .
+COPY ./core ./core
+COPY ./models ./models
+COPY ./services ./services
+COPY ./routers ./routers
+
+# Expose the port and update CMD for Cloud Run best practices
 EXPOSE 8080
-
-# Run the FastAPI app using uvicorn, hardcoding port 8080 (Cloud Run default)
-CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "${PORT:-8080}"]

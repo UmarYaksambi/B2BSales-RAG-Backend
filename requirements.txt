@@ -1,36 +1,38 @@
+# FastAPI and Web Server
 fastapi
 uvicorn[standard]
-httpx[http2]==0.27.0
+python-multipart
+
+# HTTP Client
+httpx
+
+# Data Validation and Settings
 pydantic
+python-dotenv
+
+# Cloud Services & DB
+supabase
 google-cloud-storage
-google-api-core
-jsonlines
-trafilatura
-beautifulsoup4
-lxml
-Pillow
-pdf2image
-pytesseract
+
+# AI & Machine Learning
+openai
+torch==2.2.2
+torchvision==0.17.2
+torchaudio==2.2.2
+transformers
+tiktoken
+numpy
+
+# Document & File Processing
+PyMuPDF
 python-docx
 openpyxl
 python-pptx
-faiss-cpu
-numpy
-tiktoken
-PyMuPDF
-torch
-transformers
-lxml-html-clean
-openai
-langchain
-langchain_groq
-langchain_openai
-neo4j
-cohere
-aiofiles
-PyPDF2
-pydub
-noisereduce
-scipy
-python-multipart
-supabase
+pytesseract
+pdf2image
+Pillow
+
+# Web Scraping & HTML Parsing
+trafilatura
+beautifulsoup4
+lxml

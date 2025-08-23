@@ -1,0 +1,154 @@
+from enum import Enum
+from typing import List, Optional, Dict
+from pydantic import BaseModel, Field, HttpUrl
+from datetime import datetime
+from uuid import UUID
+
+# --- General Models ---
+class UploadResponse(BaseModel):
+    message: str
+    source_id: str
+    filename: str
+
+class CrawlResponse(BaseModel):
+    message: str
+    source_id: str
+    url: str
+
+class StatusResponse(BaseModel):
+    source_id: str = Field(..., alias="id")
+    status: str = Field(..., alias="ingestion_status")
+    filename: Optional[str] = None
+    url: Optional[str] = None
+    error_message: Optional[str] = None
+    created_at: str
+    updated_at: str
+
+    class Config:
+        populate_by_name = True
+
+class DocumentResponse(BaseModel):
+    id: str
+    filename: str
+    url: str
+    created_at: str
+    description: Optional[str] = None
+    spaces: Optional[List[str]] = Field(default_factory=list)
+    status: str
+
+class UpdateSourceRequest(BaseModel):
+    description: Optional[str] = None
+    spaces: Optional[List[str]] = None
+
+class CrawlRequest(BaseModel):
+    url: HttpUrl
+    description: Optional[str] = None
+    spaces: Optional[List[str]] = Field(default_factory=list)
+
+class ChunkResponse(BaseModel):
+    id: UUID
+    source_id: UUID
+    content: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+# --- Search AI Models ---
+class AskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+
+class AskResponse(BaseModel):
+    answer: str
+    sources: List[Dict[str, str]]
+
+class AskBeyondResponse(BaseModel):
+    answer: str
+    question: str
+
+# --- Settings Models ---
+class SettingsModel(BaseModel):
+    bot_name: str = Field(default="SpikedAI", alias="botName")
+    selected_persona: str = Field(default="balanced", alias="selectedPersona")
+    custom_prompt: Optional[str] = Field(default="", alias="customPrompt")
+
+# --- AI Training Models ---
+class DocumentType(str, Enum):
+    proposal = "proposal"
+    technical = "technical"
+    presentation = "presentation"
+    general = "general"
+
+class DifficultyLevel(str, Enum):
+    easy = "Easy"
+    medium = "Medium"
+
+class Persona(str, Enum):
+    technical_lead = "Technical Lead"
+    business_manager = "Business Manager"
+    c_suite_executive = "C-Suite Executive"
+
+class AIMode(str, Enum):
+    auto = "AI Auto"
+    custom = "AI Custom"
+
+class DocumentHeading(BaseModel):
+    section: str
+    title: str
+    content_summary: str
+
+class DocumentAnalysis(BaseModel):
+    extractedTopics: List[str]
+    keyFeatures: List[str]
+    documentType: DocumentType
+    extractedHeadings: List[DocumentHeading]
+
+class AnalyzeDocumentRequest(BaseModel):
+    content: str
+
+class CompareResponse(BaseModel):
+    score: int = Field(ge=0, le=10)
+    coverage: str
+    key_points_missed: List[str]
+    feedback: str
+    strengths: List[str]
+    improvements: List[str]
+    confidence_level: int = Field(ge=0, le=100)
+    response_time: int
+
+class CompareAnswersRequest(BaseModel):
+    user_answer: str
+    ideal_answer: str
+    original_question: str
+    response_time: int
+
+class GeneratedQuestion(BaseModel):
+    question: str
+    difficulty_level: DifficultyLevel
+    focus_area: str
+    document_references: List[str]
+    question_id: str
+
+class GenerateQuestionsRequest(BaseModel):
+    content: str
+    document_references: List[str]
+    persona: Persona
+    objective: str
+    max_questions: int = 15
+    difficulty_levels: List[DifficultyLevel] = [DifficultyLevel.easy, DifficultyLevel.medium]
+    ai_mode: AIMode = AIMode.auto
+    custom_instructions: Optional[str] = None
+
+class GenerateQuestionsResponse(BaseModel):
+    questions: List[GeneratedQuestion]
+    status: str
+    document_count: int
+    persona: str
+    total_available: int
+
+class IdealAnswerRequest(BaseModel):
+    question: str
+    content: str
+
+class IdealAnswerResponse(BaseModel):
+    answer: str
