@@ -88,7 +88,7 @@ async def get_followup_questions(
 
     db_response = supabase.rpc('match_chunks', {
         'query_embedding': query_embedding[0].tolist(),
-        'match_threshold': 0.3,
+        'match_threshold': 0.4,
         'match_count': TOP_K,
         'p_user_id': user_id
     }).execute()

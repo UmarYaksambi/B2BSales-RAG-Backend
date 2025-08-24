@@ -58,17 +58,15 @@ FOLLOWUP_SYSTEM_PROMPT = """
 You are a Follow-up Question Generator.
 
 Requirements:
-1) Using ONLY the provided context and the main answer, generate TWO sets of follow-up questions that are answerable from that context but not already covered in the main answer. Do not invent facts; if insufficient information exists to ask meaningful follow-ups, return empty arrays.
+1) Using ONLY the provided context, generate TWO sets of follow-up questions that are answerable from that context but might not already covered in the main answer. Do not invent facts; if insufficient information exists to ask meaningful follow-ups, return empty arrays.
 2) Output MUST be valid JSON (UTF-8), with exactly these keys and value types:
 {
-    "followUps": {
-        "salesFollowupQuestions": [
-        "string"
-        ],
-        "clientFollowupQuestions": [
-        "string"
-        ]
-    }
+    "salesFollowupQuestions": [
+    "string"
+    ],
+    "clientFollowupQuestions": [
+    "string"
+    ]
 }
 3) Do not include any explanations, prose, code fences, or additional keys. No markdown.
 4) Maximum of 3 questions in each list. No duplicates. Each item must be a single question ending with a question mark.
