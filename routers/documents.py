@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import List, Optional
 from uuid import uuid4
 from urllib.parse import urlparse
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from datetime import timedelta
 import asyncio
+import io
 
 from fastapi import APIRouter, HTTPException, UploadFile, File, BackgroundTasks, Depends, Form
 
@@ -103,45 +104,56 @@ async def download_document(
     supabase = g_vars["supabase"]
     gcs_client = g_vars["gcs_client"]
 
-    source_res = supabase.table("sources").select("url, filename") \
-        .eq("id", source_id) \
-        .eq("user_id", user_id) \
-        .single() \
+    source_res = (
+        supabase.table("sources")
+        .select("url, filename")
+        .eq("id", source_id)
+        .eq("user_id", user_id)
+        .single()
         .execute()
+    )
 
     if not source_res.data:
-        raise HTTPException(status_code=404, detail="Document not found or you do not have permission to access it.")
+        raise HTTPException(status_code=404, detail="Document not found or permission denied.")
 
     gcs_url = source_res.data.get("url")
     filename = source_res.data.get("filename")
 
-    if not gcs_url or not filename:
-        raise HTTPException(status_code=404, detail="File information is missing or not found in cloud storage.")
-
-    if filename.lower().endswith('.pdf'):
-        disposition = f'inline; filename="{filename}"'
-    else:
-        disposition = f'attachment; filename="{filename}"'
+    if not gcs_url or not gcs_url.startswith(f"gcs://{GCS_BUCKET_NAME}/"):
+        raise HTTPException(status_code=404, detail="File not found in cloud storage.")
 
     try:
         object_name = gcs_url.replace(f"gcs://{GCS_BUCKET_NAME}/", "")
         bucket = gcs_client.bucket(GCS_BUCKET_NAME)
         blob = bucket.blob(object_name)
 
-        signed_url = await asyncio.to_thread(
-            blob.generate_signed_url,
-            version="v4",
-            expiration=timedelta(minutes=15),
-            method="GET",
-            response_disposition=disposition,
-            response_type="application/pdf" if filename.lower().endswith(".pdf") else None
+        content_buffer = io.BytesIO()
+        await asyncio.to_thread(blob.download_to_file, content_buffer)
+        content_buffer.seek(0)
+
+        media_type = "application/octet-stream"
+        disposition = "attachment"
+
+        if filename.lower().endswith(".pdf"):
+            media_type = "application/pdf"
+            disposition = "inline"
+        elif filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+            ext = filename.split(".")[-1].lower()
+            media_type = f"image/{ext if ext != 'jpg' else 'jpeg'}"
+            disposition = "inline"
+        elif filename.lower().endswith(".txt"):
+            media_type = "text/plain"
+            disposition = "inline"
+
+        return StreamingResponse(
+            content_buffer,
+            media_type=media_type,
+            headers={"Content-Disposition": f'{disposition}; filename="{filename}"'}
         )
 
-        return RedirectResponse(url=signed_url)
-
     except Exception as e:
-        logger.error(f"Failed to generate signed URL for {object_name}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Could not generate download link.")
+        logger.error(f"Failed to stream file {object_name}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Could not process download.")
 
 @router.delete("/documents/{source_id}", status_code=202)
 async def delete_document(source_id: str, background_tasks: BackgroundTasks, user_id: str = Depends(get_user_id_from_token)):
