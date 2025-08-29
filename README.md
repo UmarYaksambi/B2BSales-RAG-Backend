@@ -1,9 +1,21 @@
-DEPLOYED.
+# DEPLOYED.
+### New Service URL : https://spikedai-production-application-822359826336.us-central1.run.app/docs
 
-Service URL: https://sales-assistant-service-822359826336.asia-south1.run.app 
+### Service URL (Only for notetaker & Sentiment): https://sales-assistant-service-822359826336.asia-south1.run.app 
 
-Run to Update:
+### #Recall related endpoints on a different instance, contact Mihir.
 
-gcloud builds submit --tag asia-south1-docker.pkg.dev/spikedai/my-app-repo/sales-assistant-app:latest
+--- 
+# Production Deployment (Non GPU) 
+Run to Update: 
 
-gcloud run deploy sales-assistant-service --image asia-south1-docker.pkg.dev/spikedai/my-app-repo/sales-assistant-app:latest --platform managed --region asia-south1 --allow-unauthenticated --set-secrets="GROQ_API_KEY=groq-api-key:latest" --update-env-vars="GCS_BUCKET_NAME=spikedai-bucket-one" --memory 4Gi --cpu 2 --timeout 600s
+
+## Docker Build
+```
+gcloud builds submit --tag us-docker.pkg.dev/spikedai/spikedai-prod/spikedai-production-application_non-gpu
+```
+
+## Deploy container on Google Cloud Run
+```
+gcloud run deploy spikedai-production-application --image us-docker.pkg.dev/spikedai/spikedai-prod/spikedai-production-application_non-gpu --region us-central1 --execution-environment gen2 --allow-unauthenticated --set-secrets OPENAI_API_KEY=OPENAI_API_KEY:latest,GROQ_API_KEY=groq-api-key:1,VEXA_API_KEY=vexa-api-key:latest,SUPABASE_URL=SUPABASE_URL:latest,SUPABASE_KEY=SUPABASE_KEY:latest --update-env-vars GCS_BUCKET_NAME=spikedai-bucket-one --memory 8Gi --cpu 4 --timeout 600s
+```
