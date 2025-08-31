@@ -45,12 +45,16 @@ async def get_current_user_settings(user_id: str = Depends(get_user_id_from_toke
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
     try:
-        response = supabase.table("user_configs").select("bot_name, selected_persona, custom_prompt").eq("user_id", user_id).single().execute()
+        response = supabase.table("user_configs").select(
+            "bot_name, selected_persona, custom_prompt, answer_styles"
+        ).eq("user_id", user_id).single().execute()
+
         if response.data:
             return SettingsModel(
                 botName=response.data.get("bot_name", "SpikedAI"),
                 selectedPersona=response.data.get("selected_persona", "balanced"),
-                customPrompt=response.data.get("custom_prompt", "")
+                customPrompt=response.data.get("custom_prompt", ""),
+                selectedAnswerStyles=response.data.get("answer_styles", [])
             )
         return SettingsModel()
     except Exception:

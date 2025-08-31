@@ -81,6 +81,7 @@ class SettingsModel(BaseModel):
     bot_name: str = Field(default="SpikedAI", alias="botName")
     selected_persona: str = Field(default="balanced", alias="selectedPersona")
     custom_prompt: Optional[str] = Field(default="", alias="customPrompt")
+    selected_answer_styles: Optional[List[str]] = Field(default=[], alias="selectedAnswerStyles")
 
 # --- AI Training Models ---
 class DocumentType(str, Enum):
