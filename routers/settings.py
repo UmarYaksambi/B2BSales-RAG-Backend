@@ -34,8 +34,9 @@ async def update_settings(
         "bot_name": settings.bot_name,
         "selected_persona": settings.selected_persona,
         "custom_prompt": settings.custom_prompt,
+        "answer_styles": settings.selected_answer_styles,
+        "meeting_domains": settings.meeting_domains,
         "updated_at": "now()",
-        "answer_styles": settings.selected_answer_styles 
     }
     
     # Use upsert to handle both insert and update cases atomically
