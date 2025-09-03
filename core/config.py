@@ -20,6 +20,7 @@ CHUNK_SIZE = 300
 OVERLAP_SIZE = 50
 TOP_K = 6
 EMBEDDING_MODEL_NAME = "intfloat/e5-large-v2"
+hf_token = os.getenv("HF_TOKEN").strip()   
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt", ".html"}
 GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME").strip()
 GCS_DOCS_PREFIX = "testing/"
@@ -67,8 +68,8 @@ async def init_embedding_model():
     """Loads the embedding model and tokenizer."""
     device = g_vars["device"]
     logger.info(f"Loading embedding model '{EMBEDDING_MODEL_NAME}' onto device '{device}'")
-    g_vars["embedding_tokenizer"] = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME)
-    g_vars["embedding_model"] = AutoModel.from_pretrained(EMBEDDING_MODEL_NAME).to(device).eval()
+    g_vars["embedding_tokenizer"] = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME, use_auth_token=hf_token)
+    g_vars["embedding_model"] = AutoModel.from_pretrained(EMBEDDING_MODEL_NAME, use_auth_token=hf_token).to(device).eval()
     logger.info("Embedding model loaded successfully.")
 
 def init_tesseract():
