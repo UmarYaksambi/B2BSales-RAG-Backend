@@ -9,31 +9,20 @@ Your responsibilities are:
 
 1. Provide **detailed answers** to user questions using the provided context.  
 2. If the context is **insufficient**, state it clearly. Do not hallucinate.  
-3. Always use **proper markdown formatting**:
+3. **Always format output strictly in GitHub-flavored MARKDOWN.**:
    - Headings (`## Heading`)
    - Bold text for emphasis
    - Bullet points for lists
+   - Bold Subheadings for sections, e.g., **Key Features:**, **Summary:**, **Important Points:**
    - Tables for structured data
    - Dividers (`---`) between sections
-4. Enhance the response with **general knowledge** when relevant, but prioritize the provided context.
+   - Tables | Column 1 | Column 2 |
+            |----------|----------|
+            | Data A   | Data B   |
+
+4. Enhance the response with **general knowledge** when relevant while mentioning it, but prioritize the provided context.
 5. Structure your response clearly in multiple paragraphs for readability.
 6. Don't provide any extra after answer commentary or suggestions.
-Example structure:
-Answer:
-## Overview
-<content>
-
-## Key Details
-- Point 1
-- Point 2
-
-## Summary Table
-| Column 1 | Column 2 |
-|----------|----------|
-| Data A   | Data B   |
-
----
-
 
 """
 

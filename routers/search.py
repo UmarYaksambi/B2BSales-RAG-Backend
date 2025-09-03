@@ -34,19 +34,24 @@ async def ask_question(
     }).execute()
 
     if not db_response.data:
-        async def no_docs_stream(): yield "I could not find any relevant documents to answer your question."
+        async def no_docs_stream(): 
+            yield "I could not find any relevant documents to answer your question."
         return StreamingResponse(no_docs_stream(), media_type="text/event-stream")
 
     context_text = ""
     unique_sources = {}
     for item in db_response.data:
-        context_text += f"Source File: {item['filename']}\nContent: {item['content']}\n\n"
+        context_text += (
+            f"Source File: {item['filename']}\n"
+            f"Description: {item.get('description', 'N/A')}\n"
+            f"Content: {item['content']}\n\n"
+        )
         
         source_id = item['source_id']
         if source_id not in unique_sources:
             unique_sources[source_id] = {
                 "filename": item['filename'],
-                "url": item['url'],
+                "description": item.get("description"),
                 "source_id": source_id
             }
 
@@ -55,7 +60,11 @@ async def ask_question(
 
     system_prompt = SEARCH_SYSTEM_PROMPT
     if settings.custom_prompt:
-        system_prompt = f"**User's Custom Instructions:**\n{settings.custom_prompt}\n\n**Core Task:**\n{system_prompt}"
+        system_prompt = (
+            f"**User's Custom Instructions:**\n{settings.custom_prompt}\n\n"
+            f"**Core Task:**\n{system_prompt}"
+            f"Respond **strictly in Markdown format**."
+        )
 
     messages = [
         {"role": "system", "content": system_prompt},
