@@ -3,6 +3,7 @@ from typing import List, Optional, Dict
 from pydantic import BaseModel, Field, HttpUrl
 from datetime import datetime
 from uuid import UUID
+from datetime import datetime
 
 # --- General Models ---
 class UploadResponse(BaseModel):
@@ -83,6 +84,25 @@ class SettingsModel(BaseModel):
     custom_prompt: Optional[str] = Field(default="", alias="customPrompt")
     selected_answer_styles: Optional[List[str]] = Field(default=[], alias="selectedAnswerStyles")
     meeting_domains: Optional[List[str]] = Field(default=["General Sales"], alias="meetingDomains")
+
+class MeetingGoalBase(BaseModel):
+    goal_description: str = Field(..., example="Secure a follow-up meeting with the CTO.")
+    evaluation_criteria: str = Field(..., example="A calendar invitation is sent and accepted.")
+    emoji_icon: Optional[str] = Field(None, max_length=2, example="🎯")
+
+class MeetingGoalCreate(MeetingGoalBase):
+    pass
+
+class MeetingGoalUpdate(MeetingGoalBase):
+    pass
+
+class MeetingGoal(MeetingGoalBase):
+    id: UUID
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
 
 # --- AI Training Models ---
 class DocumentType(str, Enum):

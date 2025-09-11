@@ -68,8 +68,8 @@ async def init_embedding_model():
     """Loads the embedding model and tokenizer."""
     device = g_vars["device"]
     logger.info(f"Loading embedding model '{EMBEDDING_MODEL_NAME}' onto device '{device}'")
-    g_vars["embedding_tokenizer"] = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME, use_auth_token=hf_token)
-    g_vars["embedding_model"] = AutoModel.from_pretrained(EMBEDDING_MODEL_NAME, use_auth_token=hf_token).to(device).eval()
+    g_vars["embedding_tokenizer"] = AutoTokenizer.from_pretrained(EMBEDDING_MODEL_NAME, token=hf_token)
+    g_vars["embedding_model"] = AutoModel.from_pretrained(EMBEDDING_MODEL_NAME, token=hf_token).to(device).eval()
     logger.info("Embedding model loaded successfully.")
 
 def init_tesseract():
