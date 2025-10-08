@@ -140,13 +140,23 @@ def get_gcs_client() -> storage.Client:
 
 # --- Core Application Logic ---
 
+HF_TOKEN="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"
+
 def initialize_embedding_model():
-    """Loads the sentence-transformer model into memory."""
+    """Loads the sentence-transformer model into memory with Hugging Face token."""
     global embedding_tokenizer, embedding_model
     try:
         logger.info(f"Loading embedding model '{EMBEDDING_MODEL}' onto device '{device}'")
-        embedding_tokenizer = AutoTokenizer.from_pretrained(EMBEDDING_MODEL)
-        embedding_model = AutoModel.from_pretrained(EMBEDDING_MODEL).to(device).eval()
+
+        embedding_tokenizer = AutoTokenizer.from_pretrained(
+            EMBEDDING_MODEL,
+            token=HF_TOKEN 
+        )
+        embedding_model = AutoModel.from_pretrained(
+            EMBEDDING_MODEL,
+            token=HF_TOKEN
+        ).to(device).eval()
+
         logger.info("Embedding model loaded successfully.")
     except Exception as e:
         logger.error(f"Failed to load embedding model: {e}", exc_info=True)
@@ -4096,11 +4106,4 @@ async def handle_chat(request: ChatRequest):
         }
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-# Endpoint for a basic summary (to populate the summary tab)
-
-        
-    except Exception as e:
-
         raise HTTPException(status_code=500, detail=str(e))
