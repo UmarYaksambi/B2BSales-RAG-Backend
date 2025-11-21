@@ -15,7 +15,7 @@ from core.config import (
     close_clients
 )
 # Import your new settings router
-from routers import documents, meeting_goals, search, training, settings
+from routers import documents, meeting_goals, search, training, settings, help_bot
 
 logging.basicConfig(
     level=logging.INFO,
@@ -63,3 +63,4 @@ app.include_router(documents.router)
 app.include_router(search.router)
 app.include_router(training.router)
 app.include_router(meeting_goals.router)
+app.include_router(help_bot.router)

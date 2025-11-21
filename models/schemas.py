@@ -86,9 +86,9 @@ class SettingsModel(BaseModel):
     meeting_domains: Optional[List[str]] = Field(default=["General Sales"], alias="meetingDomains")
 
 class MeetingGoalBase(BaseModel):
-    goal_description: str = Field(..., example="Secure a follow-up meeting with the CTO.")
-    evaluation_criteria: str = Field(..., example="A calendar invitation is sent and accepted.")
-    emoji_icon: Optional[str] = Field(None, max_length=2, example="🎯")
+    goal_description: str = Field(..., json_schema_extra={"example": "Secure a follow-up meeting with the CTO."})
+    evaluation_criteria: str = Field(..., json_schema_extra={"example": "A calendar invitation is sent and accepted."})
+    emoji_icon: Optional[str] = Field(None, max_length=2, json_schema_extra={"example": "🎯"})
 
 class MeetingGoalCreate(MeetingGoalBase):
     pass
@@ -184,3 +184,16 @@ class IdealAnswerRequest(BaseModel):
 
 class IdealAnswerResponse(BaseModel):
     answer: str
+
+
+# --- Help Chat Models ---
+class HelpChatRequest(BaseModel):
+    message: str
+    history: Optional[List[Dict[str, str]]] = [] # List of {"role": "user"|"assistant", "content": "..."}
+
+class HelpChatResponse(BaseModel):
+    reply: str
+    sources: List[str]
+
+class IndexHelpDocsRequest(BaseModel):
+    bucket_path: str = "help-docs" # Folder in supabase storage
