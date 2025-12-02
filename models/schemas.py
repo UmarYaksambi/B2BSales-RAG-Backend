@@ -1,9 +1,11 @@
 from enum import Enum
-from typing import List, Optional, Dict
+from typing import List, Optional, Literal, Dict
 from pydantic import BaseModel, Field, HttpUrl
 from datetime import datetime
 from uuid import UUID
 from datetime import datetime
+
+RecrawlSchedule = Literal["NONE", "DAILY", "WEEKLY", "MONTHLY", "ONCE", None]
 
 # --- General Models ---
 class UploadResponse(BaseModel):
@@ -15,6 +17,9 @@ class CrawlResponse(BaseModel):
     message: str
     source_id: str
     url: str
+
+class RecrawlRequest(BaseModel):
+    schedule: Optional[RecrawlSchedule] = None
 
 class StatusResponse(BaseModel):
     source_id: str = Field(..., alias="id")
@@ -36,6 +41,7 @@ class DocumentResponse(BaseModel):
     description: Optional[str] = None
     spaces: Optional[List[str]] = Field(default_factory=list)
     status: str
+    recrawl_schedule: Optional[RecrawlSchedule] = None
 
 class UpdateSourceRequest(BaseModel):
     description: Optional[str] = None

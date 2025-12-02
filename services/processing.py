@@ -16,6 +16,7 @@ from trafilatura import extract
 
 from core.config import get_g_vars, CHUNK_SIZE, OVERLAP_SIZE, CHUNK_INSERT_BATCH_SIZE
 from services.ai_helpers import get_embeddings
+from services.storage import fetch_html
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +34,9 @@ def extract_text_from_file(file_path: Path) -> str:
     try:
         if ext == ".pdf":
             doc = fitz.open(str(file_path))
-            for page_num, page in enumerate(doc):
-                page_text = page.get_text("text")
+            for page_num in range(doc.page_count):
+                page = doc[page_num]
+                page_text = page.get_text()
                 if page_text.strip():
                     text += f"\n--- Page {page_num + 1} ---\n{page_text}"
                 else: # Attempt OCR for image-based pages
@@ -57,7 +59,7 @@ def extract_text_from_file(file_path: Path) -> str:
             for slide in prs.slides:
                 slide_text = [
                     shape.text_frame.text for shape in slide.shapes
-                    if hasattr(shape, "text_frame") and shape.text_frame and shape.text_frame.text.strip()
+                    if hasattr(shape, "text_frame") and hasattr(shape.text_frame, "text") and shape.text_frame.text.strip()
                 ]
                 if slide_text: text += "\n".join(slide_text) + "\n"
         elif ext == ".html":
@@ -152,3 +154,35 @@ async def process_document_background(source_id: str, user_id: str, file_path_st
 
 async def process_website_background(source_id: str, user_id: str, url: str, text_content: str):
     await embed_and_store_text(source_id, text_content, user_id)
+
+async def initiate_recrawl_background(source_id: str, user_id: str, url: str):
+    """
+    Handles fetching new content and processing for a recrawl operation.
+    """
+    g_vars = get_g_vars()
+    supabase = g_vars["supabase"]
+    try:
+        logger.info(f"[{source_id}] Starting recrawl operation for URL: {url}")
+        
+        supabase.table("sources").update({"ingestion_status": "PROCESSING"}).eq("id", source_id).execute()
+
+        html_content = await fetch_html(url)
+        text_content = extract_text_from_html(html_content)
+        
+        if not text_content:
+            raise ValueError("Recrawled content yielded no extractable text.")
+
+        supabase.table("chunks").delete().eq("source_id", source_id).execute()
+        logger.info(f"[{source_id}] Deleted existing chunks.")
+
+        await embed_and_store_text(source_id, text_content, user_id)
+                
+    except Exception as e:
+        logger.error(f"[{source_id}] Recrawl failed: {e}", exc_info=True)
+        error_message = f"Recrawl failed: {traceback.format_exc()}"
+        schedule_res = supabase.table("sources").select("recrawl_schedule").eq("id", source_id).single().execute()
+        schedule = schedule_res.data.get("recrawl_schedule") if schedule_res.data else "NONE"
+        
+        new_status = "FAILED" if schedule == "ONCE" else "SCHEDULED"
+        
+        supabase.table("sources").update({"ingestion_status": new_status, "error_message": error_message}).eq("id", source_id).execute()

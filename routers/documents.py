@@ -15,9 +15,9 @@ from core.config import ALLOWED_EXTENSIONS, GCS_DOCS_PREFIX, GCS_BUCKET_NAME, ge
 from core.dependencies import get_user_id_from_token
 from models.schemas import (
     UploadResponse, StatusResponse, DocumentResponse, UpdateSourceRequest,
-    CrawlResponse, CrawlRequest, ChunkResponse
+    CrawlResponse, CrawlRequest, ChunkResponse, RecrawlRequest
 )
-from services.processing import process_document_background, process_website_background, extract_text_from_html
+from services.processing import process_document_background, process_website_background, extract_text_from_html, initiate_recrawl_background
 from services.storage import delete_source_background, fetch_html
 
 logger = logging.getLogger(__name__)
@@ -90,7 +90,8 @@ async def list_user_documents(user_id: str = Depends(get_user_id_from_token)):
                 created_at=doc.get("created_at"),
                 description=doc.get("description"),
                 spaces=doc.get("spaces", []),
-                status=doc.get("ingestion_status")
+                status=doc.get("ingestion_status"),
+                recrawl_schedule=doc.get("recrawl_schedule")
             )
         )
     return documents
@@ -204,13 +205,52 @@ async def crawl_website(request: CrawlRequest, background_tasks: BackgroundTasks
     background_tasks.add_task(process_website_background, source_id, user_id, url_str, text_content)
     return CrawlResponse(message="Website crawl accepted.", source_id=source_id, url=url_str)
 
+@router.patch("/sources/{source_id}/recrawl", status_code=202)
+async def recrawl_source(
+    source_id: str,
+    request: RecrawlRequest,
+    background_tasks: BackgroundTasks,
+    user_id: str = Depends(get_user_id_from_token)
+):
+    g_vars = get_g_vars()
+    supabase = g_vars["supabase"]
+
+    check_res = (
+        supabase.table("sources")
+        .select("id, url, source_type")
+        .eq("id", source_id)
+        .eq("user_id", user_id)
+        .single()
+        .execute()
+    )
+
+    if not check_res.data:
+        raise HTTPException(status_code=404, detail="Source not found or permission denied.")
+    
+    source = check_res.data
+    if source["source_type"] != "website":
+        raise HTTPException(status_code=400, detail="Only website sources can be recrawled via this endpoint.")
+    
+    update_data = {
+        "recrawl_schedule": request.schedule,
+        "ingestion_status": "PENDING" if request.schedule == "ONCE" else "SCHEDULED" 
+    }
+    
+    supabase.table("sources").update(update_data).eq("id", source_id).execute()
+    
+    if request.schedule == "ONCE":
+        background_tasks.add_task(initiate_recrawl_background, source_id, user_id, source['url'])
+        return {"message": f"Immediate recrawl for source '{source_id}' initiated."}
+    
+    return {"message": f"Recrawl schedule for source '{source_id}' updated to '{request.schedule}'. A job will run shortly."}
+
 @router.get("/websites", response_model=List[DocumentResponse])
 async def list_user_websites(user_id: str = Depends(get_user_id_from_token)):
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
 
     response = supabase.table("sources") \
-        .select("id, filename, url, created_at, description, spaces, ingestion_status") \
+        .select("id, filename, url, created_at, description, spaces, ingestion_status, recrawl_schedule") \
         .eq("user_id", user_id) \
         .eq("source_type", "website") \
         .execute()
@@ -225,8 +265,8 @@ async def list_user_websites(user_id: str = Depends(get_user_id_from_token)):
                 created_at=doc.get("created_at"),
                 description=doc.get("description"),
                 spaces=doc.get("spaces", []),
-                status=doc.get("ingestion_status") 
-            )
+                status=doc.get("ingestion_status"),
+                recrawl_schedule=doc.get("recrawl_schedule")            )
         )
     return websites
 
