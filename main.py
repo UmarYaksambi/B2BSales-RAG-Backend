@@ -14,8 +14,8 @@ from core.config import (
     init_tesseract,
     close_clients
 )
-# Import your new settings router
-from routers import documents, meeting_goals, search, training, settings, help_bot
+
+from routers import documents, meeting_goals, search, training, settings, help_bot, kyc_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -64,3 +64,4 @@ app.include_router(search.router)
 app.include_router(training.router)
 app.include_router(meeting_goals.router)
 app.include_router(help_bot.router)
+app.include_router(kyc_router.router)  

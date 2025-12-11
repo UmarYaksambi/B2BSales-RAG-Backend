@@ -37,3 +37,22 @@ Pillow
 trafilatura
 beautifulsoup4
 lxml
+
+
+
+
+# API clients
+tavily-python
+brightdata-sdk==1.1.3
+
+# LangChain and AI
+langchain-anthropic
+langchain-openai
+langchain-perplexity
+anthropic
+
+# HTTP requests
+requests
+
+# CORS support
+aiofiles
