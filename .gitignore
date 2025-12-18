@@ -8,7 +8,7 @@ venv/
 .okay/
 .okay.*
 okay/
-
+test_main.py
 # Logs and debug files
 *.log
 *.pot

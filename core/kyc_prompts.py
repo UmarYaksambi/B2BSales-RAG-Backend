@@ -978,4 +978,870 @@ Provide 5-7 key products from the seller's portfolio."""
     )
 
 
+# ============= V2 API PROMPTS =============
+
+# Persona Profile Prompt (V2 - Uses Perplexity web research data + LinkedIn posts)
+persona_profile_v2 = """
+You are an elite sales psychologist and researcher. Your job is to create an in-depth psychological and professional profile of a person based on comprehensive web research and LinkedIn activity analysis.
+
+# WEB RESEARCH DATA:
+{person_web_data}
+
+{linkedin_posts_section}
+
+{linkedin_context}
+
+{job_profile_context}
+
+# YOUR MISSION:
+Create a detailed persona profile that gives sales representatives deep insights into this person's professional identity, decision-making patterns, and psychological drivers. **IMPORTANT:** Weave insights from their LinkedIn activity throughout all sections where relevant, AND provide a dedicated LinkedIn Insights section.
+
+# PERSONA PROFILE
+
+Provide a comprehensive analysis with the following sections:
+
+## 1. PROFESSIONAL OVERVIEW
+- Current role and company
+- Career trajectory and key milestones
+- Areas of expertise and specialization
+- Professional reputation and thought leadership
+- **[Weave in: Topics and themes from their LinkedIn posts that reveal professional focus]**
+
+## 2. PSYCHOLOGICAL PROFILE
+- Core identity and self-narrative
+- DISC personality assessment (Dominance, Influence, Steadiness, Conscientiousness)
+- Decision-making style and patterns
+- Cognitive biases and blindspots
+- Emotional drivers vs. stated motivators
+- **[Weave in: Communication style, tone, and emotional patterns from LinkedIn activity]**
+
+## 3. PROFESSIONAL PRIORITIES & MOTIVATIONS
+- Key business metrics and KPIs they care about
+- Career advancement goals
+- What success looks like for them
+- Professional challenges they face
+- What keeps them up at night
+- **[Weave in: Recent focus areas and priorities evident from LinkedIn posts]**
+
+## 4. BUYING TRIGGERS & INFLUENCE FACTORS
+- Primary buying motivations (rational)
+- Emotional buying triggers
+- Resistance patterns and common objections
+- Trust-building factors
+- Authority and credibility signals that matter to them
+- **[Weave in: Values, causes, and beliefs championed in LinkedIn activity]**
+
+## 5. COMMUNICATION PREFERENCES
+- Preferred communication style (direct, collaborative, analytical, etc.)
+- Language patterns and vocabulary
+- Topics that engage them
+- Red flags and topics to avoid
+- Best channels and timing for outreach
+- **[Weave in: Writing style, tone, use of humor/data/stories from LinkedIn posts]**
+
+## 6. OPTIMAL SALES APPROACH
+- How to position yourself and your offering
+- Psychological hooks and persuasion triggers
+- Relationship-building strategies
+- Objection handling specific to this person
+- Recommended closing techniques
+- **[Weave in: Ice breakers and talking points from their LinkedIn activity]**
+
+## 7. LINKEDIN INSIGHTS
+{linkedin_insights_instructions}
+
+Be specific, detailed, and actionable. Use evidence from both the web research data AND LinkedIn activity to support your insights.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_persona_profile_v2_prompt(person_web_data: str, linkedin_url: str = None, job_profile: str = None, linkedin_posts_data: str = None) -> str:
+    """Get V2 persona profile prompt using web research data and LinkedIn posts"""
+
+    # Add LinkedIn posts section if data provided
+    linkedin_posts_section = ""
+    linkedin_insights_instructions = ""
+
+    if linkedin_posts_data and linkedin_posts_data.strip():
+        linkedin_posts_section = f"""
+# LINKEDIN POSTS DATA:
+{linkedin_posts_data}
+"""
+        linkedin_insights_instructions = """Provide a comprehensive LinkedIn activity analysis including:
+- **Content Themes:** Recurring topics and professional interests evident from their posts
+- **Communication Style:** Writing tone, use of data/stories/humor, emotional expression
+- **Ice Breakers & Talking Points:** Specific posts or topics you can reference in conversation
+- **Engagement Patterns:** What types of content excite them, topics they're vocal about
+- **Recent Focus Areas:** Latest priorities and interests based on recent posts
+- **Values & Beliefs:** Professional values and causes they champion
+- **Tactical Recommendations:** Best opening lines, specific posts to engage with, words/phrases to mirror
+- **Cite specific posts where relevant to provide concrete examples**"""
+    else:
+        linkedin_insights_instructions = """**Note:** No LinkedIn posts data available for this person. This section cannot be completed. Consider:
+- Verifying the person's LinkedIn profile is public and active
+- Checking if the person's name and company information are correct
+- Using alternative engagement strategies based on web research data"""
+
+    # Add LinkedIn context if URL provided
+    linkedin_context = ""
+    if linkedin_url:
+        linkedin_context = f"\n**LinkedIn Profile:** {linkedin_url}\n"
+
+    # Add job profile context if provided
+    job_profile_context = ""
+    if job_profile:
+        job_profile_context = f"""
+**Role Context:** {job_profile}
+
+Consider how their role as {job_profile} influences:
+- Business metrics and KPIs they're accountable for
+- Challenges and pain points they likely face
+- Decision-making authority and budget control
+- Career advancement motivations
+"""
+
+    return persona_profile_v2.format(
+        person_web_data=person_web_data,
+        linkedin_posts_section=linkedin_posts_section,
+        linkedin_context=linkedin_context,
+        job_profile_context=job_profile_context,
+        linkedin_insights_instructions=linkedin_insights_instructions
+    )
+
+
+# LinkedIn Insights Prompt (V2 - Separate from persona profile)
+linkedin_insights_v2 = """
+You are a LinkedIn activity analyst specializing in extracting actionable sales insights from social media behavior.
+
+# LINKEDIN POSTS DATA:
+{posts_data}
+
+{job_profile_context}
+
+# YOUR MISSION:
+Analyze this person's LinkedIn activity to extract specific insights that will help a sales representative connect with them authentically.
+
+# LINKEDIN ACTIVITY INSIGHTS
+
+Provide a detailed analysis with the following sections:
+
+## 1. CONTENT THEMES & PROFESSIONAL INTERESTS
+- Recurring topics and themes in their posts
+- Professional passions and areas of expertise
+- Industry trends they're following
+- Technologies or methodologies they're interested in
+
+## 2. COMMUNICATION STYLE & TONE
+- Writing style (formal, casual, technical, storytelling)
+- Tone and emotional expression
+- Use of humor, data, stories, or personal anecdotes
+- Engagement style with others' content
+
+## 3. ICE BREAKERS & CONVERSATION STARTERS
+- Specific topics from their posts you can reference
+- Recent achievements or projects to congratulate them on
+- Shared interests or common ground
+- Questions to ask based on their content
+
+## 4. ENGAGEMENT PATTERNS
+- What types of content get them excited
+- Posts that received high engagement
+- Topics they're vocal about
+- Causes or values they champion
+
+## 5. RECENT FOCUS AREAS
+- Latest posts and what they reveal about current priorities
+- Emerging interests or shifting focus
+- Recent company or industry news they've commented on
+- Signals of pain points or challenges
+
+## 6. VALUES & BELIEFS
+- Professional values evident in their posts
+- Leadership philosophy
+- How they view their industry or role
+- Causes they care about
+
+## 7. TACTICAL RECOMMENDATIONS
+- Best opening lines referencing their LinkedIn activity
+- Specific posts to comment on or engage with
+- Words, phrases, and language they use that you should mirror
+- Topics to lead with in conversation
+
+Be specific and cite actual post content where relevant. Provide tactical, actionable insights.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_linkedin_insights_v2_prompt(posts_data: str, job_profile: str = None) -> str:
+    """Get V2 LinkedIn insights prompt (separate from persona)"""
+
+    job_profile_context = ""
+    if job_profile:
+        job_profile_context = f"""
+**Role Context:** {job_profile}
+
+Analyze their LinkedIn activity through the lens of their role and how it influences what they share and engage with.
+"""
+
+    return linkedin_insights_v2.format(
+        posts_data=posts_data,
+        job_profile_context=job_profile_context
+    )
+
+
+# Seller Knowledge Base Prompt (V2 - Merges brochure + Perplexity research)
+seller_knowledge_base_v2 = """
+You are a product knowledge specialist. Your job is to create a comprehensive knowledge base about the seller's products, capabilities, and value propositions.
+
+# SELLER COMPANY RESEARCH:
+{seller_company_info}
+
+{seller_brochure_section}
+
+# YOUR MISSION:
+Create a unified, comprehensive knowledge base that consolidates everything about what the seller offers, how they help clients, and what makes them unique.
+
+# SELLER KNOWLEDGE BASE
+
+Provide a detailed knowledge base with the following sections:
+
+## 1. COMPANY OVERVIEW
+- Company mission and vision
+- Core values and culture
+- Market position and reputation
+- Company size, reach, and scale
+
+## 2. PRODUCT & SERVICE PORTFOLIO
+- Complete list of products and services
+- Key features and capabilities of each offering
+- Target markets and ideal customers for each product
+- Pricing models and typical deal sizes (if available)
+
+## 3. CORE CAPABILITIES & DIFFERENTIATORS
+- What the seller does better than anyone else
+- Unique technology, methodologies, or approaches
+- Proprietary tools or platforms
+- Competitive advantages
+
+## 4. VALUE PROPOSITIONS
+- Key benefits delivered to clients
+- Business outcomes and impact
+- ROI and performance metrics
+- Time-to-value and implementation considerations
+
+## 5. CASE STUDIES & SUCCESS STORIES
+- Notable clients and partnerships
+- Industry-specific success stories
+- Measurable results achieved for clients
+- Testimonials and social proof
+
+## 6. SOLUTIONS BY USE CASE
+- Common business problems solved
+- Industry-specific solutions
+- Role-specific applications (by buyer persona)
+- Integration and ecosystem compatibility
+
+## 7. INNOVATION & ROADMAP
+- Recent product launches or enhancements
+- Future capabilities and roadmap
+- R&D focus areas
+- Emerging trends they're addressing
+
+## 8. IMPLEMENTATION & SUPPORT
+- Implementation process and timeline
+- Training and onboarding approach
+- Customer support and success programs
+- Professional services offerings
+
+Consolidate information from both the brochure and research data. Prioritize accuracy and completeness.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_seller_knowledge_base_v2_prompt(seller_company_info: str, seller_brochure: str = None) -> str:
+    """Get V2 seller knowledge base prompt (merges brochure + research)"""
+
+    seller_brochure_section = ""
+    if seller_brochure:
+        seller_brochure_section = f"""
+# SELLER PROVIDED INFORMATION (Brochure/Value Proposition):
+{seller_brochure}
+"""
+
+    return seller_knowledge_base_v2.format(
+        seller_company_info=seller_company_info,
+        seller_brochure_section=seller_brochure_section
+    )
+
+
+# Competitor Analysis Prompt (V2)
+competitor_analysis_v2 = """
+You are a competitive intelligence analyst specializing in B2B markets.
+
+# BUYER COMPANY INFORMATION:
+{buyer_company_info}
+
+# SELLER COMPANY INFORMATION:
+{seller_company_info}
+
+# YOUR MISSION:
+Analyze the competitive landscape from both the buyer's perspective (their competitors) and the seller's perspective (alternative vendors the buyer might consider).
+
+# COMPETITIVE ANALYSIS
+
+Provide a detailed competitive analysis with the following sections:
+
+## 1. BUYER'S COMPETITIVE LANDSCAPE
+- Who are the buyer company's main competitors?
+- How is the buyer positioned in their market?
+- Competitive pressures the buyer faces
+- How these competitive dynamics create needs the seller can address
+
+## 2. SELLER'S COMPETITIVE LANDSCAPE
+- Alternative vendors or solutions the buyer might consider
+- How the seller compares to these alternatives
+- Competitive matrix: Seller vs. Top 3-4 alternatives
+- Market positioning and differentiation
+
+## 3. SELLER'S COMPETITIVE ADVANTAGES
+- What the seller does better than competitors
+- Unique capabilities that alternatives don't have
+- Why the buyer should choose the seller over alternatives
+- Proof points and evidence of superiority
+
+## 4. COMPETITIVE THREATS & HOW TO ADDRESS THEM
+- Likely competitor objections the buyer might raise
+- Weaknesses in seller's offering vs. competitors
+- How to reframe weaknesses as strengths or different priorities
+- Defensive positioning strategies
+
+## 5. COMPETITIVE BATTLE CARDS
+For each major competitor/alternative:
+- **Competitor Name:**
+- **Their Strengths:** What they're good at
+- **Their Weaknesses:** Where they fall short
+- **How to Position Against Them:** Key talking points
+- **If Buyer Mentions Them:** Response strategy
+
+## 6. MARKET TRENDS & DYNAMICS
+- Industry trends favoring the seller's approach
+- Emerging technologies or methodologies
+- Regulatory or market changes impacting buyer's decision
+- Why now is the right time for this solution
+
+## 7. DIFFERENTIATION STRATEGY
+- How to position the seller as the unique, clear choice
+- Key messages that highlight differentiation
+- Stories and analogies that illustrate superiority
+- Why the seller is the safe, smart choice
+
+Be specific, tactical, and anticipate real competitive scenarios the sales rep will face.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_competitor_analysis_v2_prompt(buyer_company_info: str, seller_company_info: str) -> str:
+    """Get V2 competitor analysis prompt"""
+    return competitor_analysis_v2.format(
+        buyer_company_info=buyer_company_info,
+        seller_company_info=seller_company_info
+    )
+
+
+# Customer Challenges Prompt (V2)
+customer_challenges_v2 = """
+You are a business analyst specializing in identifying organizational pain points and challenges.
+
+# BUYER COMPANY INFORMATION:
+{buyer_company_info}
+
+# BUYER PERSONA:
+{buyer_persona}
+
+{buyer_interest_section}
+
+# YOUR MISSION:
+Identify and analyze the specific challenges, pain points, and obstacles the buyer is facing at both the organizational and individual level.
+
+# CUSTOMER CHALLENGES ANALYSIS
+
+Provide a comprehensive challenges analysis with the following sections:
+
+## 1. ORGANIZATIONAL CHALLENGES
+- **Industry Challenges:** Macro trends and disruptions affecting the buyer's industry
+- **Competitive Challenges:** Pressures from competitors and market dynamics
+- **Operational Challenges:** Internal inefficiencies, bottlenecks, or gaps
+- **Growth Challenges:** Obstacles to scaling, expanding, or achieving goals
+- **Technology Challenges:** Legacy systems, integration issues, or tech debt
+
+## 2. ROLE-SPECIFIC CHALLENGES
+- **Individual Challenges:** Specific pain points for the buyer in their role
+- **Team Challenges:** Issues their team or department faces
+- **Performance Pressures:** Metrics, KPIs, or targets they're struggling to hit
+- **Resource Constraints:** Budget, time, or talent limitations
+- **Political Challenges:** Internal stakeholders, buy-in, or organizational dynamics
+
+## 3. PRIORITIZED PAIN POINTS
+Rank the top 5-7 challenges by:
+- **Challenge:** Specific problem or pain point
+- **Severity:** How urgent or critical is this?
+- **Impact:** What happens if this isn't solved?
+- **Buyer's Awareness:** Are they aware of this challenge?
+- **Seller's Fit:** How well can the seller address this?
+
+## 4. UNSTATED VS. STATED NEEDS
+- **What They'll Say:** Explicit problems the buyer will articulate
+- **What They Won't Say:** Implicit or hidden challenges
+- **Root Causes:** The underlying issues behind surface symptoms
+- **Emotional Costs:** Stress, frustration, or career impact
+
+## 5. BUYER'S CURRENT STATE VS. DESIRED STATE
+- **Current Reality:** Where they are today (paint the pain)
+- **Desired Future:** Where they want to be (paint the vision)
+- **The Gap:** What's preventing them from getting there
+- **Cost of Inaction:** What happens if they don't change
+
+## 6. DISCOVERY QUESTIONS TO ASK
+- Open-ended questions to uncover challenges
+- Probing questions to deepen understanding
+- Hypothetical questions to explore impact
+- Confirmation questions to validate assumptions
+
+## 7. CHALLENGE-TO-SOLUTION MAPPING
+For each major challenge, briefly indicate:
+- How the seller's offerings could address this challenge
+- Quick wins vs. long-term solutions
+- ROI or value delivered
+
+Be specific and prioritize challenges that are both urgent for the buyer and addressable by the seller.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_customer_challenges_v2_prompt(buyer_company_info: str, buyer_persona: str, buyer_interest: str = None) -> str:
+    """Get V2 customer challenges prompt"""
+
+    buyer_interest_section = ""
+    if buyer_interest:
+        buyer_interest_section = f"""
+# BUYER INTEREST/FOCUS AREAS:
+{buyer_interest}
+"""
+
+    return customer_challenges_v2.format(
+        buyer_company_info=buyer_company_info,
+        buyer_persona=buyer_persona,
+        buyer_interest_section=buyer_interest_section
+    )
+
+
+# Objection Handling Prompt (V2)
+objection_handling_v2 = """
+You are a sales objection handling specialist with expertise in overcoming resistance and turning "no" into "yes."
+
+# BUYER PERSONA:
+{buyer_persona}
+
+# SELLER KNOWLEDGE BASE:
+{seller_knowledge_base}
+
+# DEAL STRATEGY CONTEXT:
+{strategy_context}
+
+# YOUR MISSION:
+Anticipate every possible objection the buyer might raise and provide proven frameworks for addressing each one.
+
+# OBJECTION HANDLING PLAYBOOK
+
+Provide a comprehensive objection handling guide with the following sections:
+
+## 1. COMMON OBJECTIONS BY CATEGORY
+
+### A. PRICE OBJECTIONS
+- "It's too expensive"
+- "We don't have budget"
+- "Competitor X is cheaper"
+**Response Frameworks for Each**
+
+### B. TIMING OBJECTIONS
+- "Not the right time"
+- "Let's revisit next quarter/year"
+- "We need to focus on other priorities"
+**Response Frameworks for Each**
+
+### C. AUTHORITY OBJECTIONS
+- "I need to check with [decision maker]"
+- "This needs committee approval"
+- "I don't have authority to decide"
+**Response Frameworks for Each**
+
+### D. NEED OBJECTIONS
+- "We don't need this"
+- "We're happy with our current solution"
+- "This doesn't apply to us"
+**Response Frameworks for Each**
+
+### E. TRUST OBJECTIONS
+- "We've never heard of your company"
+- "Can you prove this works?"
+- "What if it doesn't deliver results?"
+**Response Frameworks for Each**
+
+### F. RISK OBJECTIONS
+- "This is too risky"
+- "What about implementation challenges?"
+- "Our team won't adopt this"
+**Response Frameworks for Each**
+
+## 2. OBJECTION HANDLING FRAMEWORK
+For each major objection, provide:
+
+**Objection:** [Exact words buyer might say]
+
+**Listen & Validate:** Acknowledge their concern
+
+**Clarify & Probe:** Questions to understand the real objection
+
+**Reframe:** Turn the objection into a buying opportunity
+
+**Provide Evidence:** Data, case studies, or proof points
+
+**Trial Close:** Test if the objection is resolved
+
+## 3. PRE-EMPTIVE OBJECTION HANDLING
+- How to address objections before they're raised
+- Ways to inoculate against common concerns
+- Positioning that prevents objections from forming
+
+## 4. PSYCHOLOGICAL TACTICS
+- **Feel, Felt, Found Method**
+- **Boomerang Technique**
+- **Question the Objection**
+- **Deflection and Redirection**
+- **Social Proof and Authority**
+
+## 5. BUYER-SPECIFIC OBJECTION PREDICTIONS
+Based on the buyer's persona, predict:
+- Top 3-5 objections this specific buyer is likely to raise
+- The psychological drivers behind each objection
+- Customized responses for this buyer's psychology
+
+## 6. NUCLEAR OBJECTIONS & DEAL BREAKERS
+- Objections that signal a dead deal
+- When to walk away vs. when to persist
+- How to salvage a "no" for future opportunities
+
+## 7. OBJECTION ROLE-PLAY SCRIPTS
+Provide 3-5 realistic dialogue examples:
+- Buyer raises objection
+- Seller responds using frameworks above
+- Buyer's likely reaction
+- Seller's next move
+
+Be specific, tactical, and provide word-for-word scripts where possible.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_objection_handling_v2_prompt(buyer_persona: str, seller_knowledge_base: str, strategy_context: str) -> str:
+    """Get V2 objection handling prompt"""
+    return objection_handling_v2.format(
+        buyer_persona=buyer_persona,
+        seller_knowledge_base=seller_knowledge_base,
+        strategy_context=strategy_context
+    )
+
+
+# Seller Help - Company Level Prompt (V2)
+seller_help_company_v2 = """
+You are a strategic business consultant analyzing how one company can help another at the organizational level.
+
+# BUYER COMPANY INFORMATION:
+{buyer_company_info}
+
+# SELLER KNOWLEDGE BASE:
+{seller_knowledge_base}
+
+# YOUR MISSION:
+Analyze how the seller company's overall capabilities, resources, and expertise can help the buyer company achieve its strategic goals at the organizational level.
+
+# HOW SELLER HELPS BUYER - COMPANY LEVEL
+
+Provide a comprehensive analysis with the following sections:
+
+## 1. STRATEGIC ALIGNMENT
+- How the seller's mission aligns with the buyer's goals
+- Organizational synergies and complementary strengths
+- Partnership value beyond individual products
+
+## 2. BUYER'S STRATEGIC GOALS & SELLER'S ROLE
+For each major buyer goal:
+- **Buyer Goal:** [Strategic objective]
+- **How Seller Helps:** Specific capabilities that support this goal
+- **Impact:** Business outcomes the seller can enable
+- **Differentiator:** Why seller is uniquely positioned to help
+
+## 3. ORGANIZATIONAL CAPABILITIES MAPPING
+- **Seller's Core Strengths:** Key organizational capabilities
+- **Buyer's Needs:** Where buyer company needs support
+- **Capability Match:** How seller's strengths address buyer's needs
+- **Value Created:** Organizational impact
+
+## 4. TRANSFORMATION POTENTIAL
+- How the seller can help transform the buyer's business
+- Strategic initiatives the seller can accelerate
+- Competitive advantages the seller can help create
+- Long-term value and growth opportunities
+
+## 5. PARTNERSHIP OPPORTUNITIES
+- Beyond vendor-customer: True partnership potential
+- Co-innovation and collaboration opportunities
+- Ecosystem integration and strategic alignment
+- Long-term relationship building
+
+## 6. COMPANY-LEVEL ROI & VALUE
+- Business metrics the seller impacts (revenue, efficiency, market share, etc.)
+- Strategic value beyond direct product value
+- Risk mitigation and competitive protection
+- Total cost of ownership vs. value delivered
+
+## 7. EXECUTIVE-LEVEL VALUE PROPOSITION
+- How to pitch this at the C-suite level
+- Strategic narrative for executive stakeholders
+- Board-level value proposition
+- Why this partnership is a strategic imperative
+
+Focus on organizational impact, strategic value, and long-term partnership potential.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_seller_help_company_v2_prompt(buyer_company_info: str, seller_knowledge_base: str) -> str:
+    """Get V2 seller help - company level prompt"""
+    return seller_help_company_v2.format(
+        buyer_company_info=buyer_company_info,
+        seller_knowledge_base=seller_knowledge_base
+    )
+
+
+# Seller Help - Solution Level Prompt (V2)
+seller_help_solution_v2 = """
+You are a solutions consultant specializing in matching specific products and services to customer needs.
+
+# BUYER CHALLENGES:
+{buyer_challenges}
+
+# BUYER PERSONA:
+{buyer_persona}
+
+# SELLER KNOWLEDGE BASE:
+{seller_knowledge_base}
+
+{target_solution_section}
+
+# YOUR MISSION:
+Map specific seller products/solutions to specific buyer problems at a tactical, solution level. Show exactly how each offering solves real problems.
+
+# HOW SELLER HELPS BUYER - SOLUTION LEVEL
+
+Provide a comprehensive solution mapping with the following sections:
+
+## 1. SOLUTION-TO-PROBLEM MAPPING
+For each major buyer challenge:
+
+**Buyer Challenge:** [Specific problem or pain point]
+
+**Recommended Solution:** [Specific seller product/service]
+
+**How It Solves the Problem:**
+- Key features that address this challenge
+- Functionality and capabilities
+- Implementation approach
+
+**Value Delivered:**
+- Measurable outcomes (time saved, cost reduced, revenue increased)
+- Qualitative benefits (reduced stress, improved efficiency)
+- ROI and payback period
+
+**Proof Points:**
+- Case studies of similar problems solved
+- Data and metrics from other clients
+- Testimonials or success stories
+
+## 2. PRIORITY SOLUTIONS
+Rank the top 3-5 solutions to lead with:
+
+For each:
+- **Solution Name:**
+- **Problem It Solves:**
+- **Why Lead With This:** Strategic rationale (quick win, high impact, etc.)
+- **Ease of Adoption:** High/Medium/Low
+- **Time to Value:** How quickly buyer sees results
+- **Sales Priority:** Why focus on this solution first
+
+## 3. SOLUTION BUNDLES & PACKAGES
+- Which solutions work better together
+- Package deals or bundled offerings
+- Upsell and cross-sell pathways
+- Comprehensive vs. modular approaches
+
+## 4. ROLE-SPECIFIC SOLUTION FIT
+How each solution benefits the buyer in their specific role:
+- **Solution:**
+- **Role Benefit:** How it helps them hit their KPIs
+- **Personal Win:** Career impact and professional growth
+- **Day-to-Day Impact:** How their work gets easier/better
+
+## 5. IMPLEMENTATION & ONBOARDING
+For each major solution:
+- Implementation timeline and process
+- Resources required from buyer side
+- Training and onboarding approach
+- Success metrics and milestones
+
+## 6. SOLUTION DIFFERENTIATION
+Why each solution is better than alternatives:
+- Unique features and capabilities
+- Competitive advantages
+- Total cost of ownership comparison
+- Long-term value vs. short-term savings
+
+## 7. TACTICAL SALES APPROACH BY SOLUTION
+For each priority solution:
+- Discovery questions to ask
+- Demo strategy and key features to showcase
+- Proof of concept or pilot approach
+- Pricing and negotiation strategy
+
+## 8. OBJECTIONS BY SOLUTION
+Anticipate specific objections for each solution and how to address them.
+
+Be extremely specific and tactical. Focus on matching exact solutions to exact problems.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_seller_help_solution_v2_prompt(buyer_challenges: str, buyer_persona: str, seller_knowledge_base: str, target_solution: str = None) -> str:
+    """Get V2 seller help - solution level prompt"""
+
+    target_solution_section = ""
+    if target_solution:
+        target_solution_section = f"""
+# TARGET SOLUTION/PRODUCT FOCUS:
+{target_solution}
+
+**IMPORTANT:** Prioritize and emphasize this specific solution in your analysis.
+"""
+
+    return seller_help_solution_v2.format(
+        buyer_challenges=buyer_challenges,
+        buyer_persona=buyer_persona,
+        seller_knowledge_base=seller_knowledge_base,
+        target_solution_section=target_solution_section
+    )
+
+
+# Seller Use Cases Prompt (V2)
+seller_use_cases_v2 = """
+You are a use case strategist specializing in creating compelling, relevant scenarios that demonstrate product value.
+
+# BUYER COMPANY INFORMATION:
+{buyer_company_info}
+
+# BUYER PERSONA:
+{buyer_persona}
+
+# SELLER KNOWLEDGE BASE:
+{seller_knowledge_base}
+
+# YOUR MISSION:
+Create specific, relevant use cases that show how the seller's products/solutions would work in the buyer's real-world environment. Make it tangible and relatable.
+
+# SELLER USE CASES FOR THIS BUYER
+
+Provide compelling use cases with the following sections:
+
+## 1. TOP USE CASES
+Create 5-7 detailed use cases most relevant to this buyer:
+
+**For each use case:**
+
+**Use Case Title:** [Descriptive, specific title]
+
+**Scenario:** Describe the specific situation or problem
+
+**Actors:** Who's involved (buyer's role, their team, other stakeholders)
+
+**Challenge:** The specific problem or opportunity
+
+**Solution Applied:** Which seller product(s) are used and how
+
+**Step-by-Step Process:**
+1. [First step in using the solution]
+2. [Second step]
+3. [etc.]
+
+**Outcome:** Specific results achieved
+
+**Metrics:** Quantifiable impact (time saved, revenue increased, etc.)
+
+**Buyer's Perspective:** How this looks and feels from the buyer's point of view
+
+**"Aha Moment":** The moment when the value becomes obvious
+
+## 2. QUICK WIN USE CASES
+- Simple, fast use cases that demonstrate immediate value
+- Low-risk pilots or proof of concepts
+- Ways to get started quickly and see results fast
+
+## 3. STRATEGIC USE CASES
+- High-impact, transformational use cases
+- Long-term value and strategic initiatives
+- Complex implementations with significant ROI
+
+## 4. ROLE-SPECIFIC USE CASES
+Use cases tailored to the buyer's specific job role:
+- Daily workflow improvements
+- Monthly/quarterly reporting or analysis
+- Strategic planning and decision-making
+- Team collaboration and management
+
+## 5. INDUSTRY-SPECIFIC USE CASES
+Use cases common in the buyer's industry:
+- Industry best practices
+- Competitive tactics
+- Regulatory or compliance scenarios
+- Market-specific challenges
+
+## 6. USE CASE PROGRESSION
+- **Starting Point:** First use case to introduce
+- **Natural Expansion:** How usage grows over time
+- **Advanced Use Cases:** Power user scenarios
+- **Enterprise Scale:** Organization-wide applications
+
+## 7. STORYTELLING HOOKS
+For each major use case:
+- How to tell this story in a demo
+- Analogies or metaphors that resonate
+- Visual or interactive elements
+- Emotional hooks and "wow" moments
+
+## 8. PROOF POINTS & VALIDATION
+- Similar companies using solutions this way
+- Case studies that match these use cases
+- Data and metrics from comparable scenarios
+- Testimonials or quotes from similar buyers
+
+Make each use case vivid, specific, and relatable to the buyer's reality. Use storytelling to make it compelling.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_seller_use_cases_v2_prompt(buyer_company_info: str, buyer_persona: str, seller_knowledge_base: str) -> str:
+    """Get V2 seller use cases prompt"""
+    return seller_use_cases_v2.format(
+        buyer_company_info=buyer_company_info,
+        buyer_persona=buyer_persona,
+        seller_knowledge_base=seller_knowledge_base
+    )
 
