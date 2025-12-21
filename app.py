@@ -324,22 +324,30 @@ def initialize_model():
 async def lifespan(app: FastAPI):
     """Manages application startup and shutdown events."""
     logger.info("API Lifespan: Startup sequence initiated.")
-    try:
-        load_settings_from_gcs()
-        initialize_embedding_model()
-        initialize_model()
 
-        if not os.path.exists(QUESTIONS_FILE):
-            with open(QUESTIONS_FILE, "w") as f:
-                json.dump({"questions": []}, f)
-        
-        if not load_vector_db_from_gcs():
-            initialize_index()
-        logger.info("API Lifespan: Startup complete. Ready to serve requests.")
+    async def _background_init():
+        try:
+            await asyncio.to_thread(load_settings_from_gcs)
+            await asyncio.to_thread(initialize_embedding_model)
+            await asyncio.to_thread(initialize_model)
+
+            if not os.path.exists(QUESTIONS_FILE):
+                with open(QUESTIONS_FILE, "w") as f:
+                    json.dump({"questions": []}, f)
+
+            vector_loaded = await asyncio.to_thread(load_vector_db_from_gcs)
+            if not vector_loaded:
+                await asyncio.to_thread(initialize_index)
+
+            logger.info("API Lifespan: Background initialization complete.")
+        except Exception as e:
+            logger.critical(f"API Lifespan: Background init failed: {e}", exc_info=True)
+
+    # Start heavy initialization in background so the server can bind quickly.
+    asyncio.create_task(_background_init())
+
+    try:
         yield
-    except Exception as e:
-        logger.critical(f"API Lifespan: FATAL STARTUP ERROR: {e}", exc_info=True)
-        raise
     finally:
         logger.info("API Lifespan: Shutdown sequence initiated.")
         save_vector_db_to_gcs()
@@ -3520,7 +3528,6 @@ NEO4J_PASSWORD="aeGjnEVaBsRR3v78ZaWsvNFNjjoCqaEr8RO40o7XiWs"
 
 from langchain_groq import ChatGroq
 from langchain_openai import OpenAIEmbeddings
-from langchain.schema import HumanMessage
 from langchain_core.messages import SystemMessage, HumanMessage
 from neo4j import GraphDatabase
 import cohere
