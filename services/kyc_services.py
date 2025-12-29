@@ -32,6 +32,7 @@ from core.kyc_prompts import (
     get_seller_use_cases_v2_prompt
 )
 
+from core.kyc_database import save_profile_to_db
 # Load environment variables
 load_dotenv()
 tavily_api_key = os.getenv("TAVILY_API_KEY")
@@ -1575,7 +1576,26 @@ async def process_profile_v2(job_id: str, request, jobs: dict):
         job["status"] = "completed"
         print(f"\n{'='*80}\n✓✓✓ Job {job_id} completed successfully! ✓✓✓\n{'='*80}\n")
 
+        # Auto-save to Supabase
+        try:
+            user_id = job.get("user_id")
+            if user_id:
+                print(f"\n--- Saving profile to database for user {user_id} ---")
+                saved_record = await save_profile_to_db(
+                    user_id=user_id,
+                    job_id=job_id,
+                    sections=job["sections"]
+                )
+                print(f"✓ Profile saved to database! Record ID: {saved_record.get('id')}")
+                job["database_record_id"] = saved_record.get('id')
+            else:
+                print("⚠ Warning: No user_id found in job, skipping database save")
+        except Exception as db_error:
+            print(f"✗ Failed to save to database: {str(db_error)}")
+            job["errors"].append(f"Database save failed: {str(db_error)}")
+            # Don't fail the entire job if database save fails
+
     except Exception as e:
         print(f"Job {job_id} failed with error: {str(e)}")
         job["status"] = "error"
-        job["errors"].append(f"Unexpected error: {str(e)}")
+        job["errors"].append(f"Unexpected error: {str(e)}")        

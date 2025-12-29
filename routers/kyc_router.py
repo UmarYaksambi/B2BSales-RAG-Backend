@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
 import uuid
 import asyncio
 from typing import Dict
@@ -6,7 +6,7 @@ from datetime import datetime
 
 from models.kyc_models import ProfileRequest, JobResponse, JobStatusResponse, SummarizeResponse, ProfileRequestV2, JobStatusResponseV2
 from services.kyc_services import process_profile_job, summarize_content, process_profile_v2
-
+from core.kyc_database import get_user_id_from_token, get_user_profiles, get_profile_by_job_id
 
 # Initialize APIRouter
 router = APIRouter(
@@ -132,29 +132,36 @@ async def summarize_job(job_id: str):
 # ============= V2 API ENDPOINTS =============
 
 @router.post("/v2/start", response_model=JobResponse)
-async def start_profile_generation_v2(request: ProfileRequestV2, background_tasks: BackgroundTasks):
+async def start_profile_generation_v2(
+    profile_request: ProfileRequestV2,
+    background_tasks: BackgroundTasks,
+    request: Request  # Add this parameter
+):
     """Start a new V2 profile generation job with enhanced sections"""
     job_id = str(uuid.uuid4())
+
+    # Extract user_id from JWT token (ADD THIS)
+    user_id = await get_user_id_from_token(request)
 
     # Initialize V2 job
     jobs[job_id] = {
         "job_id": job_id,
         "status": "running",
-        "model_type": request.prompt_type,
+        "model_type": profile_request.prompt_type,  # Changed from request to profile_request
         "created_at": datetime.utcnow().isoformat(),
-        "progress": {},  # Will be initialized by process_profile_v2
-        "sections": {},  # Will be initialized by process_profile_v2
+        "progress": {},
+        "sections": {},
         "data": {},
         "errors": [],
         "is_summarized": False,
-        "api_version": "v2"  # Mark as V2 job
+        "api_version": "v2",
+        "user_id": user_id  # ADD THIS LINE
     }
 
-    # Start background processing with V2 pipeline
-    background_tasks.add_task(process_profile_v2, job_id, request, jobs)
+    # Start background processing
+    background_tasks.add_task(process_profile_v2, job_id, profile_request, jobs)  
 
     return JobResponse(job_id=job_id, status="running")
-
 
 @router.get("/v2/status/{job_id}", response_model=JobStatusResponseV2)
 async def get_job_status_v2(job_id: str):
@@ -245,3 +252,56 @@ async def summarize_job_v2(job_id: str):
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Summarization failed: {str(e)}")
+
+
+# ============= V2 PROFILE HISTORY ENDPOINTS =============
+
+@router.get("/v2/history")
+async def get_profile_history(
+    request: Request,
+    limit: int = 10,
+    offset: int = 0
+):
+    """
+    Get user's profile history from Supabase.
+
+    Query Parameters:
+    - limit: Maximum number of records to return (default: 10)
+    - offset: Number of records to skip for pagination (default: 0)
+    """
+    user_id = await get_user_id_from_token(request)
+
+    try:
+        profiles = await get_user_profiles(user_id, limit, offset)
+        return {
+            "user_id": user_id,
+            "profiles": profiles,
+            "count": len(profiles),
+            "limit": limit,
+            "offset": offset
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve profiles: {str(e)}")
+
+
+@router.get("/v2/history/{job_id}")
+async def get_profile_by_job(
+    job_id: str,
+    request: Request
+):
+    """
+    Get a specific saved profile by job_id.
+
+    The user can only retrieve their own profiles (enforced by RLS).
+    """
+    user_id = await get_user_id_from_token(request)
+
+    try:
+        profile = await get_profile_by_job_id(user_id, job_id)
+        if not profile:
+            raise HTTPException(status_code=404, detail="Profile not found or you don't have permission to access it")
+        return profile
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve profile: {str(e)}")
