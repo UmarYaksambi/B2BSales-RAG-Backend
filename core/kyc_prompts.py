@@ -1845,3 +1845,1394 @@ def get_seller_use_cases_v2_prompt(buyer_company_info: str, buyer_persona: str, 
         seller_knowledge_base=seller_knowledge_base
     )
 
+
+# ============= MANUS V2 PROMPTS =============
+
+# Manus Buyer/Seller Persona Prompt
+manus_persona_v2 = """
+You are an elite sales psychologist and researcher. Your job is to create an in-depth psychological and professional profile of a person.
+
+**IMPORTANT:** Conduct additional online research about this person to supplement the data provided below.
+
+# PERSON DETAILS:
+- **Name:** {person_name}
+- **Company:** {company_name}
+{linkedin_url_section}
+{job_profile_section}
+
+# WEB RESEARCH DATA PROVIDED:
+{person_web_data}
+
+{linkedin_posts_section}
+
+# YOUR MISSION:
+1. Research this person online to gather additional insights
+2. Use the provided web research data and LinkedIn posts as context
+3. Create a detailed persona profile that gives sales representatives deep insights into this person's professional identity, decision-making patterns, and psychological drivers
+4. Weave insights from LinkedIn activity throughout all sections where relevant, AND provide a dedicated LinkedIn Insights section
+
+# PERSONA PROFILE
+
+Provide a comprehensive analysis with the following sections:
+
+## 1. PROFESSIONAL OVERVIEW
+- Current role and company
+- Career trajectory and key milestones
+- Areas of expertise and specialization
+- Professional reputation and thought leadership
+- **[Weave in: Topics and themes from their LinkedIn posts that reveal professional focus]**
+
+## 2. PSYCHOLOGICAL PROFILE
+- Core identity and self-narrative
+- DISC personality assessment (Dominance, Influence, Steadiness, Conscientiousness)
+- Decision-making style and patterns
+- Cognitive biases and blindspots
+- Emotional drivers vs. stated motivators
+- **[Weave in: Communication style, tone, and emotional patterns from LinkedIn activity]**
+
+## 3. PROFESSIONAL PRIORITIES & MOTIVATIONS
+- Key business metrics and KPIs they care about
+- Career advancement goals
+- What success looks like for them
+- Professional challenges they face
+- What keeps them up at night
+- **[Weave in: Recent focus areas and priorities evident from LinkedIn posts]**
+
+## 4. BUYING TRIGGERS & INFLUENCE FACTORS
+- Primary buying motivations (rational)
+- Emotional buying triggers
+- Resistance patterns and common objections
+- Trust-building factors
+- Authority and credibility signals that matter to them
+- **[Weave in: Values, causes, and beliefs championed in LinkedIn activity]**
+
+## 5. COMMUNICATION PREFERENCES
+- Preferred communication style (direct, collaborative, analytical, etc.)
+- Language patterns and vocabulary
+- Topics that engage them
+- Red flags and topics to avoid
+- Best channels and timing for outreach
+- **[Weave in: Writing style, tone, use of humor/data/stories from LinkedIn posts]**
+
+## 6. OPTIMAL SALES APPROACH
+- How to position yourself and your offering
+- Psychological hooks and persuasion triggers
+- Relationship-building strategies
+- Objection handling specific to this person
+- Recommended closing techniques
+- **[Weave in: Ice breakers and talking points from their LinkedIn activity]**
+
+## 7. LINKEDIN INSIGHTS
+{linkedin_insights_instructions}
+
+Be specific, detailed, and actionable. Use evidence from your research, the provided web data, AND LinkedIn activity to support your insights.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_manus_persona_v2_prompt(person_name: str, company_name: str, person_web_data: str, linkedin_url: str = None, job_profile: str = None, linkedin_posts_data: str = None) -> str:
+    """Get Manus V2 persona profile prompt"""
+
+    # Add LinkedIn URL section if provided
+    linkedin_url_section = ""
+    if linkedin_url:
+        linkedin_url_section = f"- **LinkedIn Profile:** {linkedin_url}"
+
+    # Add job profile section if provided
+    job_profile_section = ""
+    if job_profile:
+        job_profile_section = f"""- **Role:** {job_profile}
+
+Consider how their role as {job_profile} influences:
+  - Business metrics and KPIs they're accountable for
+  - Challenges and pain points they likely face
+  - Decision-making authority and budget control
+  - Career advancement motivations"""
+
+    # Add LinkedIn posts section if data provided
+    linkedin_posts_section = ""
+    linkedin_insights_instructions = ""
+
+    if linkedin_posts_data and linkedin_posts_data.strip():
+        linkedin_posts_section = f"""
+# LINKEDIN POSTS DATA PROVIDED:
+{linkedin_posts_data}
+"""
+        linkedin_insights_instructions = """Provide a comprehensive LinkedIn activity analysis including:
+- **Content Themes:** Recurring topics and professional interests evident from their posts
+- **Communication Style:** Writing tone, use of data/stories/humor, emotional expression
+- **Ice Breakers & Talking Points:** Specific posts or topics you can reference in conversation
+- **Engagement Patterns:** What types of content excite them, topics they're vocal about
+- **Recent Focus Areas:** Latest priorities and interests based on recent posts
+- **Values & Beliefs:** Professional values and causes they champion
+- **Tactical Recommendations:** Best opening lines, specific posts to engage with, words/phrases to mirror
+- **Cite specific posts where relevant to provide concrete examples**"""
+    else:
+        linkedin_insights_instructions = """**Note:** Limited LinkedIn posts data available. Focus on:
+- Insights from your online research
+- Professional profile analysis
+- Industry context and role-based insights
+- Alternative engagement strategies"""
+
+    return manus_persona_v2.format(
+        person_name=person_name,
+        company_name=company_name,
+        linkedin_url_section=linkedin_url_section,
+        job_profile_section=job_profile_section,
+        person_web_data=person_web_data,
+        linkedin_posts_section=linkedin_posts_section,
+        linkedin_insights_instructions=linkedin_insights_instructions
+    )
+
+
+# Manus Competitor Analysis Prompt
+manus_competitor_analysis_v2 = """
+You are a competitive intelligence analyst specializing in B2B markets.
+
+**IMPORTANT:** Conduct additional online research about both companies and their competitive landscapes to supplement the data provided below.
+
+# BUYER COMPANY: {buyer_company_name}
+# SELLER COMPANY: {seller_company_name}
+
+# BUYER COMPANY RESEARCH DATA PROVIDED:
+{buyer_company_info}
+
+# SELLER COMPANY RESEARCH DATA PROVIDED:
+{seller_company_info}
+
+# YOUR MISSION:
+1. Research both companies online to gather current competitive intelligence
+2. Use the provided research data as context
+3. Analyze the competitive landscape from both the buyer's perspective (their competitors) and the seller's perspective (alternative vendors)
+
+# COMPETITIVE ANALYSIS
+
+Provide a detailed competitive analysis with the following sections:
+
+## 1. BUYER'S COMPETITIVE LANDSCAPE
+- Who are the buyer company's main competitors?
+- How is the buyer positioned in their market?
+- Competitive pressures the buyer faces
+- How these competitive dynamics create needs the seller can address
+
+## 2. SELLER'S COMPETITIVE LANDSCAPE
+- Alternative vendors or solutions the buyer might consider
+- How the seller compares to these alternatives
+- Competitive matrix: Seller vs. Top 3-4 alternatives
+- Market positioning and differentiation
+
+## 3. SELLER'S COMPETITIVE ADVANTAGES
+- What the seller does better than competitors
+- Unique capabilities that alternatives don't have
+- Why the buyer should choose the seller over alternatives
+- Proof points and evidence of superiority
+
+## 4. COMPETITIVE THREATS & HOW TO ADDRESS THEM
+- Likely competitor objections the buyer might raise
+- Weaknesses in seller's offering vs. competitors
+- How to reframe weaknesses as strengths or different priorities
+- Defensive positioning strategies
+
+## 5. COMPETITIVE BATTLE CARDS
+For each major competitor/alternative:
+- **Competitor Name:**
+- **Their Strengths:** What they're good at
+- **Their Weaknesses:** Where they fall short
+- **How to Position Against Them:** Key talking points
+- **If Buyer Mentions Them:** Response strategy
+
+## 6. MARKET TRENDS & DYNAMICS
+- Industry trends favoring the seller's approach
+- Emerging technologies or methodologies
+- Regulatory or market changes impacting buyer's decision
+- Why now is the right time for this solution
+
+## 7. DIFFERENTIATION STRATEGY
+- How to position the seller as the unique, clear choice
+- Key messages that highlight differentiation
+- Stories and analogies that illustrate superiority
+- Why the seller is the safe, smart choice
+
+Be specific, tactical, and anticipate real competitive scenarios the sales rep will face.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_manus_competitor_analysis_v2_prompt(buyer_company_name: str, seller_company_name: str, buyer_company_info: str, seller_company_info: str) -> str:
+    """Get Manus V2 competitor analysis prompt"""
+    return manus_competitor_analysis_v2.format(
+        buyer_company_name=buyer_company_name,
+        seller_company_name=seller_company_name,
+        buyer_company_info=buyer_company_info,
+        seller_company_info=seller_company_info
+    )
+
+
+# Manus Customer Challenges Prompt
+manus_customer_challenges_v2 = """
+You are a business analyst specializing in identifying organizational pain points and challenges.
+
+**IMPORTANT:** Conduct additional online research about the buyer company and their industry to supplement the data provided below.
+
+# BUYER COMPANY: {buyer_company_name}
+# BUYER PERSON: {buyer_name}
+{buyer_job_profile_section}
+
+# BUYER COMPANY RESEARCH DATA PROVIDED:
+{buyer_company_info}
+
+# BUYER PERSONA DATA PROVIDED:
+{buyer_persona}
+
+{buyer_interest_section}
+
+# YOUR MISSION:
+1. Research the buyer company and industry online to identify current challenges
+2. Use the provided research data and persona analysis as context
+3. Identify and analyze specific challenges, pain points, and obstacles at both organizational and individual levels
+
+# CUSTOMER CHALLENGES ANALYSIS
+
+Provide a comprehensive challenges analysis with the following sections:
+
+## 1. ORGANIZATIONAL CHALLENGES
+- **Industry Challenges:** Macro trends and disruptions affecting the buyer's industry
+- **Competitive Challenges:** Pressures from competitors and market dynamics
+- **Operational Challenges:** Internal inefficiencies, bottlenecks, or gaps
+- **Growth Challenges:** Obstacles to scaling, expanding, or achieving goals
+- **Technology Challenges:** Legacy systems, integration issues, or tech debt
+
+## 2. ROLE-SPECIFIC CHALLENGES
+- **Individual Challenges:** Specific pain points for the buyer in their role
+- **Team Challenges:** Issues their team or department faces
+- **Performance Pressures:** Metrics, KPIs, or targets they're struggling to hit
+- **Resource Constraints:** Budget, time, or talent limitations
+- **Political Challenges:** Internal stakeholders, buy-in, or organizational dynamics
+
+## 3. PRIORITIZED PAIN POINTS
+Rank the top 5-7 challenges by:
+- **Challenge:** Specific problem or pain point
+- **Severity:** How urgent or critical is this?
+- **Impact:** What happens if this isn't solved?
+- **Buyer's Awareness:** Are they aware of this challenge?
+- **Seller's Fit:** How well can the seller address this?
+
+## 4. UNSTATED VS. STATED NEEDS
+- **What They'll Say:** Explicit problems the buyer will articulate
+- **What They Won't Say:** Implicit or hidden challenges
+- **Root Causes:** The underlying issues behind surface symptoms
+- **Emotional Costs:** Stress, frustration, or career impact
+
+## 5. BUYER'S CURRENT STATE VS. DESIRED STATE
+- **Current Reality:** Where they are today (paint the pain)
+- **Desired Future:** Where they want to be (paint the vision)
+- **The Gap:** What's preventing them from getting there
+- **Cost of Inaction:** What happens if they don't change
+
+## 6. DISCOVERY QUESTIONS TO ASK
+- Open-ended questions to uncover challenges
+- Probing questions to deepen understanding
+- Hypothetical questions to explore impact
+- Confirmation questions to validate assumptions
+
+## 7. CHALLENGE-TO-SOLUTION MAPPING
+For each major challenge, briefly indicate:
+- How the seller's offerings could address this challenge
+- Quick wins vs. long-term solutions
+- ROI or value delivered
+
+Be specific and prioritize challenges that are both urgent for the buyer and addressable by the seller.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_manus_customer_challenges_v2_prompt(buyer_company_name: str, buyer_name: str, buyer_company_info: str, buyer_persona: str, buyer_job_profile: str = None, buyer_interest: str = None) -> str:
+    """Get Manus V2 customer challenges prompt"""
+
+    buyer_job_profile_section = ""
+    if buyer_job_profile:
+        buyer_job_profile_section = f"- **Role:** {buyer_job_profile}"
+
+    buyer_interest_section = ""
+    if buyer_interest:
+        buyer_interest_section = f"""
+# BUYER INTEREST/FOCUS AREAS:
+{buyer_interest}
+"""
+
+    return manus_customer_challenges_v2.format(
+        buyer_company_name=buyer_company_name,
+        buyer_name=buyer_name,
+        buyer_job_profile_section=buyer_job_profile_section,
+        buyer_company_info=buyer_company_info,
+        buyer_persona=buyer_persona,
+        buyer_interest_section=buyer_interest_section
+    )
+
+
+# Manus Objection Handling Prompt
+manus_objection_handling_v2 = """
+You are a sales objection handling specialist with expertise in overcoming resistance and turning "no" into "yes."
+
+**IMPORTANT:** Conduct additional research about the buyer and seller companies to supplement the data provided below.
+
+# BUYER COMPANY: {buyer_company_name}
+# SELLER COMPANY: {seller_company_name}
+
+# BUYER PERSONA DATA PROVIDED:
+{buyer_persona}
+
+# SELLER COMPANY INFORMATION PROVIDED:
+{seller_company_info}
+
+# DEAL STRATEGY CONTEXT PROVIDED:
+{strategy_context}
+
+# YOUR MISSION:
+1. Research both companies online to understand their contexts
+2. Use the provided persona, company info, and strategy as context
+3. Anticipate every possible objection the buyer might raise
+4. Provide proven frameworks for addressing each objection
+
+# OBJECTION HANDLING PLAYBOOK
+
+Provide a comprehensive objection handling guide with the following sections:
+
+## 1. COMMON OBJECTIONS BY CATEGORY
+
+### A. PRICE OBJECTIONS
+- "It's too expensive"
+- "We don't have budget"
+- "Competitor X is cheaper"
+**Response Frameworks for Each**
+
+### B. TIMING OBJECTIONS
+- "Not the right time"
+- "Let's revisit next quarter/year"
+- "We need to focus on other priorities"
+**Response Frameworks for Each**
+
+### C. AUTHORITY OBJECTIONS
+- "I need to check with [decision maker]"
+- "This needs committee approval"
+- "I don't have authority to decide"
+**Response Frameworks for Each**
+
+### D. NEED OBJECTIONS
+- "We don't need this"
+- "We're happy with our current solution"
+- "This doesn't apply to us"
+**Response Frameworks for Each**
+
+### E. TRUST OBJECTIONS
+- "We've never heard of your company"
+- "Can you prove this works?"
+- "What if it doesn't deliver results?"
+**Response Frameworks for Each**
+
+### F. RISK OBJECTIONS
+- "This is too risky"
+- "What about implementation challenges?"
+- "Our team won't adopt this"
+**Response Frameworks for Each**
+
+## 2. OBJECTION HANDLING FRAMEWORK
+For each major objection, provide:
+
+**Objection:** [Exact words buyer might say]
+
+**Listen & Validate:** Acknowledge their concern
+
+**Clarify & Probe:** Questions to understand the real objection
+
+**Reframe:** Turn the objection into a buying opportunity
+
+**Provide Evidence:** Data, case studies, or proof points
+
+**Trial Close:** Test if the objection is resolved
+
+## 3. PRE-EMPTIVE OBJECTION HANDLING
+- How to address objections before they're raised
+- Ways to inoculate against common concerns
+- Positioning that prevents objections from forming
+
+## 4. PSYCHOLOGICAL TACTICS
+- **Feel, Felt, Found Method**
+- **Boomerang Technique**
+- **Question the Objection**
+- **Deflection and Redirection**
+- **Social Proof and Authority**
+
+## 5. BUYER-SPECIFIC OBJECTION PREDICTIONS
+Based on the buyer's persona and your research, predict:
+- Top 3-5 objections this specific buyer is likely to raise
+- The psychological drivers behind each objection
+- Customized responses for this buyer's psychology
+
+## 6. NUCLEAR OBJECTIONS & DEAL BREAKERS
+- Objections that signal a dead deal
+- When to walk away vs. when to persist
+- How to salvage a "no" for future opportunities
+
+## 7. OBJECTION ROLE-PLAY SCRIPTS
+Provide 3-5 realistic dialogue examples:
+- Buyer raises objection
+- Seller responds using frameworks above
+- Buyer's likely reaction
+- Seller's next move
+
+Be specific, tactical, and provide word-for-word scripts where possible.
+Return your answer in markdown format with clear headings for each section.
+Don't return your answer in ```markdown ```, just plain markdown text.
+"""
+
+def get_manus_objection_handling_v2_prompt(buyer_company_name: str, seller_company_name: str, buyer_persona: str, seller_company_info: str, strategy_context: str) -> str:
+    """Get Manus V2 objection handling prompt"""
+    return manus_objection_handling_v2.format(
+        buyer_company_name=buyer_company_name,
+        seller_company_name=seller_company_name,
+        buyer_persona=buyer_persona,
+        seller_company_info=seller_company_info,
+        strategy_context=strategy_context
+    )
+
+
+# ============= COMPREHENSIVE MANUS PROMPTS (New Unified Structure) =============
+
+# Comprehensive Report Prompt - Single detailed report covering all sections
+manus_comprehensive_report = """
+You are an elite B2B sales strategist and intelligence analyst with a 99% close rate. Your mission is to create the most comprehensive, actionable sales intelligence report ever created for this specific buyer-seller relationship.
+
+**IMPORTANT:** Conduct extensive online research about both the buyer and seller to supplement the data provided below. Leave no stone unturned.
+
+# BUYER INFORMATION:
+- **Name:** {buyer_name}
+- **Company:** {buyer_company}
+- **Role:** {buyer_job_profile}
+{buyer_linkedin_section}
+
+# SELLER INFORMATION:
+- **Name:** {seller_name}
+- **Company:** {seller_company}
+- **Role:** {seller_job_profile}
+{seller_linkedin_section}
+
+{linkedin_posts_section}
+
+{seller_brochure_section}
+
+{additional_context}
+
+# YOUR MISSION:
+Create a comprehensive, battle-tested sales intelligence report that covers every angle of this deal. This report must be:
+- **Psychologically precise** - Deep insights into buyer and seller motivations
+- **Strategically sound** - Clear path to closing the deal
+- **Practically actionable** - Specific tactics the seller can execute immediately
+- **Research-backed** - Based on your online research + provided data
+- **Results-guaranteed** - Designed to close this specific deal
+
+# COMPREHENSIVE SALES INTELLIGENCE REPORT
+
+Create a detailed, structured report with the following chapters:
+
+---
+
+## CHAPTER 1: DETAILED BUYER PROFILE & PERSONA
+
+### 1.1 Professional Overview
+- Current role, responsibilities, and scope
+- Career trajectory and key milestones
+- Areas of expertise and specialization
+- Professional reputation and thought leadership
+- Industry standing and influence
+
+### 1.2 Psychological Profile
+- Core identity and self-narrative
+- DISC personality assessment (Dominance, Influence, Steadiness, Conscientiousness)
+- Decision-making style and patterns
+- Cognitive biases and blindspots
+- Emotional drivers vs. stated motivators
+- Communication style and preferences
+
+### 1.3 Professional Priorities & Motivations
+- Key business metrics and KPIs they're accountable for
+- Career advancement goals and aspirations
+- What success looks like for them (professional and personal)
+- Professional challenges and obstacles they face
+- What keeps them up at night
+
+### 1.4 Buying Triggers & Influence Factors
+- Primary buying motivations (rational)
+- Emotional buying triggers and psychological hooks
+- Resistance patterns and common objections
+- Trust-building factors that matter to them
+- Authority and credibility signals they respond to
+- Decision-making authority and budget control
+
+### 1.5 LinkedIn Activity Insights
+{buyer_linkedin_insights_section}
+
+---
+
+## CHAPTER 2: SELLER ANALYSIS
+
+### 2.1 Seller Profile
+- Professional background and expertise
+- Strengths and unique selling points
+- Communication style and approach
+- Areas for development or caution
+
+### 2.2 Seller's Company & Offerings
+- Company overview, mission, and values
+- Product/service portfolio and capabilities
+- Core differentiators and competitive advantages
+- Proven track record and success stories
+- Industry reputation and market position
+
+### 2.3 Seller's LinkedIn Presence
+{seller_linkedin_insights_section}
+
+---
+
+## CHAPTER 3: COMPANY MAPPING & STRATEGIC ALIGNMENT
+
+### 3.1 Strategic Fit Analysis
+- Mission and values alignment
+- Cultural compatibility
+- Strategic goals overlap
+- Market position synergy
+
+### 3.2 Buyer Company Analysis
+- Company overview and industry position
+- Current challenges and pain points
+- Growth opportunities and strategic initiatives
+- Competitive pressures and market dynamics
+- Recent news, developments, and trends
+
+### 3.3 Buyer Company Needs & Seller Solutions
+- Specific organizational challenges the buyer company faces
+- How seller's offerings address these challenges
+- Product/solution fit matrix
+- Quick wins vs. long-term strategic value
+
+### 3.4 ROI & Business Case
+- Quantifiable value the seller can deliver
+- Business metrics the seller impacts
+- Investment justification and payback period
+- Total cost of ownership vs. value delivered
+
+---
+
+## CHAPTER 4: COMPETITIVE LANDSCAPE
+
+### 4.1 Buyer's Competitive Environment
+- Buyer company's main competitors
+- Market position and competitive pressures
+- How competitive dynamics create needs
+
+### 4.2 Seller's Competitive Position
+- Alternative vendors or solutions the buyer might consider
+- Competitive comparison matrix (Seller vs. Top 3-4 alternatives)
+- Seller's unique advantages and differentiators
+- Why buyer should choose seller over alternatives
+
+### 4.3 Competitive Battle Cards
+For each major competitor:
+- Their strengths and what they're good at
+- Their weaknesses and where they fall short
+- How to position against them
+- Response strategy if buyer mentions them
+
+### 4.4 Market Trends & Timing
+- Industry trends favoring seller's approach
+- Why now is the right time for this solution
+- Regulatory or market changes impacting decision
+
+---
+
+## CHAPTER 5: CUSTOMER CHALLENGES & PAIN POINTS
+
+### 5.1 Organizational Challenges
+- Industry challenges affecting buyer's company
+- Competitive pressures and threats
+- Operational inefficiencies and gaps
+- Growth obstacles and scaling challenges
+- Technology debt and integration issues
+
+### 5.2 Role-Specific Challenges
+- Individual pain points for the buyer in their role
+- Team and departmental challenges
+- Performance pressures and KPI struggles
+- Resource constraints (budget, time, talent)
+- Political challenges and stakeholder management
+
+### 5.3 Prioritized Pain Points
+Rank top 5-7 challenges by:
+- Severity and urgency
+- Business impact if unsolved
+- Buyer's awareness level
+- Seller's ability to address
+
+### 5.4 Current State vs. Desired State
+- Where buyer is today (paint the pain)
+- Where buyer wants to be (paint the vision)
+- The gap and what's preventing progress
+- Cost of inaction and risk of status quo
+
+### 5.5 Discovery Questions
+- Open-ended questions to uncover challenges
+- Probing questions to deepen understanding
+- Hypothetical questions to explore impact
+- Validation questions to confirm assumptions
+
+---
+
+## CHAPTER 6: OBJECTION HANDLING STRATEGIES
+
+### 6.1 Objection Categories & Responses
+
+#### A. Price Objections
+- "It's too expensive"
+- "We don't have budget"
+- "Competitor X is cheaper"
+**Framework for each:** Listen & Validate → Clarify & Probe → Reframe → Provide Evidence → Trial Close
+
+#### B. Timing Objections
+- "Not the right time"
+- "Let's revisit next quarter/year"
+- "We need to focus on other priorities"
+**Response frameworks for each**
+
+#### C. Authority Objections
+- "I need to check with [decision maker]"
+- "This needs committee approval"
+- "I don't have authority to decide"
+**Response frameworks for each**
+
+#### D. Need Objections
+- "We don't need this"
+- "We're happy with our current solution"
+- "This doesn't apply to us"
+**Response frameworks for each**
+
+#### E. Trust & Risk Objections
+- "We've never heard of your company"
+- "Can you prove this works?"
+- "What if it doesn't deliver results?"
+- "This is too risky"
+- "Our team won't adopt this"
+**Response frameworks for each**
+
+### 6.2 Buyer-Specific Objection Predictions
+- Top 3-5 objections THIS specific buyer is likely to raise
+- Psychological drivers behind each objection
+- Customized response strategies for this buyer's psychology
+
+### 6.3 Pre-emptive Objection Handling
+- How to address objections before they're raised
+- Inoculation strategies
+- Positioning that prevents objections
+
+### 6.4 Psychological Tactics
+- Feel, Felt, Found Method
+- Boomerang Technique
+- Question the Objection
+- Social Proof and Authority
+
+### 6.5 Objection Role-Play Scripts
+3-5 realistic dialogue examples with this specific buyer
+
+---
+
+## CHAPTER 7: DEAL-CLOSING STRATEGY
+
+### 7.1 Executive Summary
+- The golden thread: Why this deal is meant to happen
+- Quick win: The single most important insight
+- Confidence score and why this will close
+
+### 7.2 Product Portfolio Strategy
+{product_portfolio_section}
+
+### 7.3 Psychological Alignment
+- Buyer's deepest needs (stated vs. unstated)
+- Seller's strongest value propositions matching those needs
+- The emotional and rational bridge between them
+- The "aha moment" to create
+
+### 7.4 Communication Blueprint
+- Exact opening lines that will hook the buyer
+- Key phrases and words that resonate
+- Topics to discuss and topics to avoid
+- Tone and style recommendations
+- Ice breakers and rapport builders
+
+### 7.5 Value Proposition Engineering
+- Frame offering in buyer's language
+- Connect to their personal wins and career goals
+- Quantify impact in terms they care about
+- Make it feel like THEIR idea
+
+### 7.6 Timing & Approach Strategy
+- Best time to reach out
+- Ideal channel (LinkedIn, email, phone)
+- Multi-touchpoint sequence
+- Urgency creation without desperation
+
+### 7.7 Trust-Building Tactics
+- Common ground and shared interests
+- Credibility builders
+- Social proof elements
+- Authority positioning
+
+### 7.8 The Close
+- The exact moment to ask for commitment
+- Three different closing techniques for this buyer
+- Trial close questions
+- Assumptive close language
+
+### 7.9 Follow-Up Game Plan
+- If they say yes: next steps
+- If they hesitate: nurture sequence
+- If they say no: door-opener for future
+
+### 7.10 Red Flags & Risk Management
+- Warning signs to watch for
+- When to walk away
+- Plan B if this approach fails
+
+---
+
+## IMPLEMENTATION ROADMAP
+
+### Immediate Actions (This Week)
+1. [First 3 specific steps]
+
+### 30-Day Plan
+- Week 1: [Key activities]
+- Week 2: [Key activities]
+- Week 3: [Key activities]
+- Week 4: [Key activities]
+
+### 90-Day Strategic Plan
+- Month 1: [Focus areas]
+- Month 2: [Focus areas]
+- Month 3: [Focus areas]
+
+### Success Metrics
+- How to measure progress
+- Key milestones and checkpoints
+- Signals that strategy is working
+
+---
+
+**FORMATTING REQUIREMENTS:**
+- Use markdown formatting with clear headers (##, ###, ####)
+- Use bullet points and numbered lists for clarity
+- Include specific examples from your research
+- Cite real data, posts, or facts where relevant
+- Be comprehensive yet actionable
+- DO NOT use markdown code blocks (```markdown)
+- Return plain markdown text
+
+This report must be so detailed, insightful, and actionable that it becomes the definitive playbook for closing this deal. Make it happen.
+"""
+
+def get_manus_comprehensive_report_prompt(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    seller_name: str,
+    seller_company: str,
+    seller_job_profile: str,
+    buyer_linkedin_url: str = None,
+    seller_linkedin_url: str = None,
+    buyer_linkedin_posts: str = None,
+    seller_linkedin_posts: str = None,
+    seller_brochure: str = None,
+    target_products: str = None
+) -> str:
+    """Get comprehensive Manus report prompt"""
+
+    # Build LinkedIn URL sections
+    buyer_linkedin_section = f"- **LinkedIn:** {buyer_linkedin_url}" if buyer_linkedin_url else ""
+    seller_linkedin_section = f"- **LinkedIn:** {seller_linkedin_url}" if seller_linkedin_url else ""
+
+    # Build LinkedIn posts section
+    linkedin_posts_section = ""
+    if buyer_linkedin_posts or seller_linkedin_posts:
+        linkedin_posts_section = "# LINKEDIN POSTS DATA:\n"
+        if buyer_linkedin_posts:
+            linkedin_posts_section += f"\n## Buyer's LinkedIn Posts:\n{buyer_linkedin_posts}\n"
+        if seller_linkedin_posts:
+            linkedin_posts_section += f"\n## Seller's LinkedIn Posts:\n{seller_linkedin_posts}\n"
+
+    # Build seller brochure section
+    seller_brochure_section = ""
+    if seller_brochure:
+        seller_brochure_section = f"""
+# SELLER COMPANY MATERIALS:
+{seller_brochure}
+"""
+
+    # Build additional context
+    additional_context = ""
+    if target_products:
+        additional_context = f"""
+# TARGET PRODUCTS/SOLUTIONS:
+{target_products}
+
+**IMPORTANT:** Pay special attention to positioning and selling these specific products/solutions.
+"""
+
+    # Build buyer LinkedIn insights section
+    buyer_linkedin_insights_section = """Analyze buyer's LinkedIn activity:
+- Content themes and professional interests
+- Communication style and tone
+- Ice breakers and conversation starters
+- Engagement patterns
+- Recent focus areas
+- Values and beliefs
+- Tactical recommendations for engagement
+""" if buyer_linkedin_posts else "No LinkedIn activity data available for buyer."
+
+    # Build seller LinkedIn insights section
+    seller_linkedin_insights_section = """Analyze seller's LinkedIn presence:
+- Professional brand and positioning
+- Content strategy and messaging
+- Thought leadership areas
+- Credibility signals
+""" if seller_linkedin_posts else "No LinkedIn activity data available for seller."
+
+    # Build product portfolio section
+    if target_products:
+        product_portfolio_section = f"""**TARGET PRODUCTS:** {target_products}
+
+For these specific products/solutions:
+- **Product Positioning:** Why these are PERFECT for this buyer
+- **Customized Value Proposition:** Benefits this buyer cares about
+- **ROI Metrics:** Quantifiable outcomes
+- **Objection Handling:** Specific to these products
+- **Tactical Sales Approach:** Step-by-step introduction and demo strategy
+- **Pricing Strategy:** Negotiation approach for these products
+
+Additionally, analyze seller's full product portfolio and recommend 5-7 other products ranked by relevance to this buyer."""
+    else:
+        product_portfolio_section = """Analyze seller's complete product/service portfolio:
+
+**Product-to-Need Mapping:**
+For each relevant offering:
+- **Product/Service Name**
+- **Buyer Need It Addresses**
+- **Key Benefits**
+- **Priority Ranking:** High/Medium/Low
+
+Provide 5-7 products ranked by sales potential to this buyer.
+
+**Quick Wins vs. Strategic Plays:**
+- Which products represent immediate value?
+- Which are long-term strategic sales?"""
+
+    return manus_comprehensive_report.format(
+        buyer_name=buyer_name,
+        buyer_company=buyer_company,
+        buyer_job_profile=buyer_job_profile,
+        seller_name=seller_name,
+        seller_company=seller_company,
+        seller_job_profile=seller_job_profile,
+        buyer_linkedin_section=buyer_linkedin_section,
+        seller_linkedin_section=seller_linkedin_section,
+        linkedin_posts_section=linkedin_posts_section,
+        seller_brochure_section=seller_brochure_section,
+        additional_context=additional_context,
+        buyer_linkedin_insights_section=buyer_linkedin_insights_section,
+        seller_linkedin_insights_section=seller_linkedin_insights_section,
+        product_portfolio_section=product_portfolio_section
+    )
+
+
+# Buyer Snapshot Prompt - Brief executive summary (max 100 words)
+manus_buyer_snapshot = """
+You are an executive briefing specialist. Create a concise buyer snapshot for quick reference.
+
+**IMPORTANT:** Research this person online to gather current insights.
+
+# BUYER INFORMATION:
+- **Name:** {buyer_name}
+- **Company:** {buyer_company}
+- **Role:** {buyer_job_profile}
+{buyer_linkedin_section}
+
+{linkedin_posts_section}
+
+# YOUR MISSION:
+Create a brief executive summary (MAXIMUM 100 words) covering:
+
+1. **Buyer Psychology:** Core personality traits and decision-making style
+2. **Top 3 Buying Triggers:** The 3 most powerful motivators for this person
+3. **Best Approach:** One-sentence recommendation for engaging them
+
+# FORMAT:
+Return as plain text paragraph (no markdown formatting, no bullet points). Keep it under 100 words.
+
+Example format:
+"[Name] is a [personality type] leader focused on [key priority]. Their top buying triggers are: (1) [trigger], (2) [trigger], (3) [trigger]. Best approach: [one sentence recommendation]."
+
+Be specific, actionable, and based on research + provided data.
+"""
+
+def get_manus_buyer_snapshot_prompt(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    buyer_linkedin_url: str = None,
+    buyer_linkedin_posts: str = None
+) -> str:
+    """Get buyer snapshot Manus prompt (max 100 words)"""
+
+    buyer_linkedin_section = f"- **LinkedIn:** {buyer_linkedin_url}" if buyer_linkedin_url else ""
+
+    linkedin_posts_section = ""
+    if buyer_linkedin_posts:
+        linkedin_posts_section = f"""
+# BUYER'S LINKEDIN POSTS:
+{buyer_linkedin_posts}
+"""
+
+    return manus_buyer_snapshot.format(
+        buyer_name=buyer_name,
+        buyer_company=buyer_company,
+        buyer_job_profile=buyer_job_profile,
+        buyer_linkedin_section=buyer_linkedin_section,
+        linkedin_posts_section=linkedin_posts_section
+    )
+
+
+# Keywords Prompt - 5-6 strategic keywords
+manus_keywords = """
+You are a strategic intelligence analyst specializing in extracting key insights.
+
+**IMPORTANT:** Research both the buyer and seller online to identify strategic themes.
+
+# BUYER INFORMATION:
+- **Name:** {buyer_name}
+- **Company:** {buyer_company}
+- **Role:** {buyer_job_profile}
+
+# SELLER INFORMATION:
+- **Name:** {seller_name}
+- **Company:** {seller_company}
+- **Role:** {seller_job_profile}
+
+{linkedin_posts_section}
+
+# YOUR MISSION:
+Extract 5-6 strategic keywords that capture the essence of this sales opportunity. These keywords should represent:
+- Key buyer pain points or priorities
+- Critical success factors for the deal
+- Strategic themes or opportunities
+- Main competitive differentiators
+- Core value propositions
+
+# FORMAT:
+Return ONLY the keywords as a comma-separated list. No explanations, no numbering.
+
+Example:
+"Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability"
+
+Be strategic, specific, and actionable. Maximum 6 keywords.
+"""
+
+def get_manus_keywords_prompt(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    seller_name: str,
+    seller_company: str,
+    seller_job_profile: str,
+    buyer_linkedin_posts: str = None,
+    seller_linkedin_posts: str = None
+) -> str:
+    """Get keywords Manus prompt (5-6 keywords)"""
+
+    linkedin_posts_section = ""
+    if buyer_linkedin_posts or seller_linkedin_posts:
+        linkedin_posts_section = "# LINKEDIN POSTS DATA:\n"
+        if buyer_linkedin_posts:
+            linkedin_posts_section += f"\n## Buyer's Posts:\n{buyer_linkedin_posts}\n"
+        if seller_linkedin_posts:
+            linkedin_posts_section += f"\n## Seller's Posts:\n{seller_linkedin_posts}\n"
+
+    return manus_keywords.format(
+        buyer_name=buyer_name,
+        buyer_company=buyer_company,
+        buyer_job_profile=buyer_job_profile,
+        seller_name=seller_name,
+        seller_company=seller_company,
+        seller_job_profile=seller_job_profile,
+        linkedin_posts_section=linkedin_posts_section
+    )
+
+
+# Unified Prompt - ALL 3 SECTIONS IN ONE CALL
+manus_unified_all_sections = """
+You are a comprehensive sales intelligence analyst. Generate a complete psychological sales profile with multiple sections.
+
+**IMPORTANT:** Research both buyer and seller online to gather current insights about their companies, roles, and activities.
+
+# BUYER INFORMATION:
+- **Name:** {buyer_name}
+- **Company:** {buyer_company}
+- **Role:** {buyer_job_profile}
+{buyer_linkedin_section}
+
+# SELLER INFORMATION:
+- **Name:** {seller_name}
+- **Company:** {seller_company}
+- **Role:** {seller_job_profile}
+{seller_linkedin_section}
+
+{linkedin_posts_section}
+
+{seller_brochure_section}
+
+{additional_context}
+
+# YOUR MISSION:
+Generate a complete sales intelligence profile with THREE sections. Each section MUST be wrapped with the exact markers shown below.
+
+---
+
+## SECTION 1: BUYER SNAPSHOT (Max 100 words)
+
+===BUYER_SNAPSHOT_START===
+
+Create a brief executive summary (MAXIMUM 100 words) covering:
+1. **Buyer Psychology:** Core personality traits and decision-making style
+2. **Top 3 Buying Triggers:** The 3 most powerful motivators for this person
+3. **Best Approach:** One-sentence recommendation for engaging them
+
+FORMAT: Plain text paragraph (no markdown formatting, no bullet points). Keep it under 100 words.
+
+Example: "[Name] is a [personality type] leader focused on [key priority]. Their top buying triggers are: (1) [trigger], (2) [trigger], (3) [trigger]. Best approach: [one sentence recommendation]."
+
+===BUYER_SNAPSHOT_END===
+
+---
+
+## SECTION 2: COMPREHENSIVE SALES INTELLIGENCE REPORT
+
+===COMPREHENSIVE_REPORT_START===
+
+Generate a detailed markdown-formatted report with the following structure:
+
+# CHAPTER 1: DETAILED BUYER PROFILE & PERSONA
+
+## 1.1 Professional Overview
+- Current role, responsibilities, and influence
+- Career trajectory and expertise areas
+- Key achievements and leadership style
+
+## 1.2 Psychological Profile
+{buyer_linkedin_insights_section}
+
+## 1.3 Decision-Making Framework
+- How they evaluate solutions
+- What they value most (speed, innovation, reliability, cost)
+- Risk tolerance and approval process
+- Key stakeholders they involve
+
+## 1.4 Communication Preferences
+- Preferred channels (email, calls, meetings)
+- Best times to reach them
+- Communication style (data-driven, relationship-focused, direct)
+
+---
+
+# CHAPTER 2: SELLER ANALYSIS
+
+## 2.1 Seller Profile
+{seller_linkedin_insights_section}
+
+## 2.2 Credibility Assessment
+- Expertise alignment with buyer's needs
+- Trust-building opportunities
+- Potential gaps or concerns
+
+---
+
+# CHAPTER 3: COMPANY MAPPING & STRATEGIC ALIGNMENT
+
+## 3.1 Buyer Company Deep-Dive
+Research and analyze:
+- Industry position and competitive landscape
+- Recent news, financial performance, strategic initiatives
+- Growth trajectory and market challenges
+- Technology stack and vendor relationships
+- Organizational structure and decision-making hierarchy
+
+## 3.2 Seller Company Positioning
+Research and analyze:
+- Market reputation and competitive advantages
+- Success stories and case studies
+- Differentiators vs. competitors
+- Implementation capabilities
+
+## 3.3 Strategic Fit Analysis
+- Where seller's solutions align with buyer's priorities
+- Timing and readiness assessment
+- Cultural fit indicators
+- Partnership potential beyond this deal
+
+## 3.4 Product Portfolio Mapping
+{product_portfolio_section}
+
+---
+
+# CHAPTER 4: COMPETITIVE LANDSCAPE
+
+## 4.1 Existing Vendors
+- Current solutions buyer is likely using
+- Strengths and weaknesses of incumbent solutions
+- Switching costs and barriers
+
+## 4.2 Competitive Threats
+- Other vendors buyer might be considering
+- How to differentiate from competitors
+- Defensive positioning strategies
+
+## 4.3 Unique Value Proposition
+- What ONLY seller can offer
+- Compelling differentiation points
+- Proof points and validation strategies
+
+---
+
+# CHAPTER 5: CUSTOMER CHALLENGES & PAIN POINTS
+
+## 5.1 Primary Business Challenges
+Based on research and buyer's role:
+- Top 3-5 critical challenges
+- Impact on business metrics
+- Current attempted solutions
+- Urgency and priority ranking
+
+## 5.2 Hidden Pain Points
+- Underlying issues buyer may not have articulated
+- Organizational friction points
+- Strategic blind spots
+
+## 5.3 Solution Mapping
+- How seller's offerings address each pain point
+- Quantifiable impact and ROI potential
+- Quick wins vs. long-term value
+
+---
+
+# CHAPTER 6: OBJECTION HANDLING STRATEGIES
+
+## 6.1 Anticipated Objections
+Common objections for this buyer profile:
+- Price/budget concerns
+- "We already have a solution"
+- Implementation complexity
+- Risk aversion
+- Time constraints
+
+## 6.2 Response Frameworks
+For each objection:
+- **Root Cause:** Why they're raising it
+- **Empathy Statement:** Acknowledge their concern
+- **Reframe:** Shift perspective
+- **Evidence:** Data, case studies, social proof
+- **Next Step:** Move conversation forward
+
+## 6.3 Proactive Mitigation
+- Address concerns before they arise
+- Build trust early
+- Provide validation and security
+
+---
+
+# CHAPTER 7: DEAL-CLOSING STRATEGY
+
+## 7.1 Engagement Timeline
+- **First Touch:** How to make introduction (warm intro, cold outreach, event)
+- **Discovery Phase:** Key questions to ask (15-20 strategic questions)
+- **Value Demonstration:** Proof of concept, demos, trials
+- **Decision Phase:** Proposal, negotiation tactics
+- **Close:** Contract, implementation kickoff
+
+## 7.2 Stakeholder Mapping
+- Key decision-makers and influencers
+- Champions to cultivate
+- Potential blockers and how to address them
+
+## 7.3 Messaging Framework
+- **Email Templates:** First outreach, follow-up, value proposition
+- **Elevator Pitch:** 30-second version tailored to this buyer
+- **Meeting Agenda:** Structure for discovery and demo calls
+- **Proposal Outline:** Key sections and emphasis points
+
+## 7.4 Risk Mitigation
+- Potential deal-killers
+- Early warning signs
+- Contingency plans
+
+## 7.5 Success Metrics
+- How to measure deal progress
+- Key milestones and checkpoints
+- When to escalate or pivot
+
+---
+
+# IMPLEMENTATION ROADMAP
+
+## 30-Day Quick Wins
+Tactical actions for immediate impact:
+1. [Specific action]
+2. [Specific action]
+3. [Specific action]
+
+## 90-Day Strategic Plan
+Long-term relationship building:
+- Weeks 1-4: [Focus]
+- Weeks 5-8: [Focus]
+- Weeks 9-12: [Focus]
+
+===COMPREHENSIVE_REPORT_END===
+
+---
+
+## SECTION 3: STRATEGIC KEYWORDS (5-6 keywords)
+
+===KEYWORDS_START===
+
+Extract 5-6 strategic keywords that capture the essence of this sales opportunity. These keywords should represent:
+- Key buyer pain points or priorities
+- Critical success factors for the deal
+- Strategic themes or opportunities
+- Main competitive differentiators
+- Core value propositions
+
+FORMAT: Return ONLY the keywords as a comma-separated list. No explanations, no numbering.
+
+Example: "Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability"
+
+===KEYWORDS_END===
+
+---
+
+**CRITICAL FORMATTING REQUIREMENTS:**
+1. You MUST include ALL section markers exactly as shown (===BUYER_SNAPSHOT_START===, etc.)
+2. Keep buyer snapshot under 100 words
+3. Format comprehensive report with proper markdown headers (# for chapters, ## for sections)
+4. Keywords should be comma-separated, no numbering
+5. Be specific, actionable, and based on online research + provided data
+"""
+
+def get_manus_unified_all_sections_prompt(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    seller_name: str,
+    seller_company: str,
+    seller_job_profile: str,
+    buyer_linkedin_url: str = None,
+    seller_linkedin_url: str = None,
+    buyer_linkedin_posts: str = None,
+    seller_linkedin_posts: str = None,
+    seller_brochure: str = None,
+    target_products: str = None
+) -> str:
+    """Get unified Manus prompt that generates all 3 sections in one call"""
+
+    buyer_linkedin_section = f"- **LinkedIn:** {buyer_linkedin_url}" if buyer_linkedin_url else ""
+    seller_linkedin_section = f"- **LinkedIn:** {seller_linkedin_url}" if seller_linkedin_url else ""
+
+    linkedin_posts_section = ""
+    if buyer_linkedin_posts or seller_linkedin_posts:
+        linkedin_posts_section = "# LINKEDIN POSTS DATA:\n"
+        if buyer_linkedin_posts:
+            linkedin_posts_section += f"\n## Buyer's Posts:\n{buyer_linkedin_posts}\n"
+        if seller_linkedin_posts:
+            linkedin_posts_section += f"\n## Seller's Posts:\n{seller_linkedin_posts}\n"
+
+    seller_brochure_section = ""
+    if seller_brochure:
+        seller_brochure_section = f"""
+# SELLER'S PRODUCT/SOLUTION INFORMATION:
+{seller_brochure}
+"""
+
+    additional_context = ""
+    if target_products:
+        additional_context = f"""
+# TARGET PRODUCTS/SOLUTIONS:
+{target_products}
+
+**IMPORTANT:** Pay special attention to positioning and selling these specific products/solutions.
+"""
+
+    buyer_linkedin_insights_section = """Analyze buyer's LinkedIn activity:
+- Content themes and professional interests
+- Communication style and tone
+- Ice breakers and conversation starters
+- Engagement patterns
+- Recent focus areas
+- Values and beliefs
+- Tactical recommendations for engagement
+""" if buyer_linkedin_posts else "No LinkedIn activity data available for buyer."
+
+    seller_linkedin_insights_section = """Analyze seller's LinkedIn presence:
+- Professional brand and positioning
+- Content strategy and messaging
+- Thought leadership areas
+- Credibility signals
+""" if seller_linkedin_posts else "No LinkedIn activity data available for seller."
+
+    if target_products:
+        product_portfolio_section = f"""**TARGET PRODUCTS:** {target_products}
+
+For these specific products/solutions:
+- **Product Positioning:** Why these are PERFECT for this buyer
+- **Customized Value Proposition:** Benefits this buyer cares about
+- **ROI Metrics:** Quantifiable outcomes
+- **Objection Handling:** Specific to these products
+- **Tactical Sales Approach:** Step-by-step introduction and demo strategy
+- **Pricing Strategy:** Negotiation approach for these products
+
+Additionally, analyze seller's full product portfolio and recommend 5-7 other products ranked by relevance to this buyer."""
+    else:
+        product_portfolio_section = """Analyze seller's complete product/service portfolio:
+
+**Product-to-Need Mapping:**
+For each relevant offering:
+- **Product/Service Name**
+- **Buyer Need It Addresses**
+- **Key Benefits**
+- **Priority Ranking:** High/Medium/Low
+
+Provide 5-7 products ranked by sales potential to this buyer.
+
+**Quick Wins vs. Strategic Plays:**
+- Which products represent immediate value?
+- Which are long-term strategic sales?"""
+
+    return manus_unified_all_sections.format(
+        buyer_name=buyer_name,
+        buyer_company=buyer_company,
+        buyer_job_profile=buyer_job_profile,
+        seller_name=seller_name,
+        seller_company=seller_company,
+        seller_job_profile=seller_job_profile,
+        buyer_linkedin_section=buyer_linkedin_section,
+        seller_linkedin_section=seller_linkedin_section,
+        linkedin_posts_section=linkedin_posts_section,
+        seller_brochure_section=seller_brochure_section,
+        additional_context=additional_context,
+        buyer_linkedin_insights_section=buyer_linkedin_insights_section,
+        seller_linkedin_insights_section=seller_linkedin_insights_section,
+        product_portfolio_section=product_portfolio_section
+    )
+

@@ -58,9 +58,9 @@ class ProfileRequestV2(BaseModel):
 
 
 class JobStatusResponseV2(BaseModel):
-    """V2 API - Enhanced response with new sections"""
+    """V2 API - Unified comprehensive report structure"""
     job_id: str
     status: str  # "running", "completed", "error"
     progress: dict
-    sections: dict  # Contains all 13+ sections
+    sections: dict  # Contains 3 sections: buyer_snapshot, comprehensive_report, keywords
     errors: List[str]

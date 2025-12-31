@@ -204,20 +204,11 @@ async def summarize_job_v2(job_id: str):
 
     model_type = job.get("model_type", "anthropic")
 
-    # V2 sections to summarize (LinkedIn insights now integrated in persona)
+    # V2 sections to summarize (NEW UNIFIED STRUCTURE)
+    # Note: buyer_snapshot is already 100 words, so no need to summarize
+    # Keywords are already concise, so no need to summarize
     sections_to_summarize = [
-        "buyer_persona",
-        "seller_persona",
-        "seller_knowledge_base",
-        "company_mapping",
-        "company_mapping_manus",
-        "competitor_analysis",
-        "customer_challenges",
-        "objection_handling",
-        "seller_help_company_level",
-        "seller_help_solution_level",
-        "seller_use_cases",
-        "strategy"
+        "comprehensive_report"  # Only summarize the comprehensive report
     ]
 
     try:

@@ -29,7 +29,17 @@ from core.kyc_prompts import (
     get_objection_handling_v2_prompt,
     get_seller_help_company_v2_prompt,
     get_seller_help_solution_v2_prompt,
-    get_seller_use_cases_v2_prompt
+    get_seller_use_cases_v2_prompt,
+    # Manus V2 prompts
+    get_manus_persona_v2_prompt,
+    get_manus_competitor_analysis_v2_prompt,
+    get_manus_customer_challenges_v2_prompt,
+    get_manus_objection_handling_v2_prompt,
+    # Comprehensive Manus prompts (New unified structure)
+    get_manus_comprehensive_report_prompt,
+    get_manus_buyer_snapshot_prompt,
+    get_manus_keywords_prompt,
+    get_manus_unified_all_sections_prompt
 )
 
 from core.kyc_database import save_profile_to_db
@@ -964,27 +974,6 @@ async def generate_linkedin_insights_v2(posts_data: str, model_type: str, job_pr
         raise
 
 
-# V2: Generate Seller Knowledge Base (merges brochure + Perplexity)
-async def generate_seller_knowledge_base_v2(seller_company_info: str, model_type: str, seller_brochure: str = None) -> str:
-    """Generate V2 seller knowledge base merging brochure and research"""
-    print("Generating V2 seller knowledge base...")
-
-    prompt = get_seller_knowledge_base_v2_prompt(seller_company_info, seller_brochure)
-
-    def _generate():
-        model = get_llm_model(model_type, max_tokens=4000)
-        response = model.invoke(prompt)
-        return response.content
-
-    try:
-        content = await asyncio.to_thread(_generate)
-        print("V2 seller knowledge base generated successfully")
-        return content
-    except Exception as e:
-        print(f"Error generating V2 seller knowledge base: {str(e)}")
-        raise
-
-
 # V2: Generate Competitor Analysis
 async def generate_competitor_analysis_v2(buyer_company_info: str, seller_company_info: str, model_type: str) -> str:
     """Generate V2 competitor analysis section"""
@@ -1048,170 +1037,664 @@ async def generate_objection_handling_v2(buyer_persona: str, seller_knowledge_ba
         raise
 
 
-# V2: Generate Seller Help - Company Level
-async def generate_seller_help_company_v2(buyer_company_info: str, seller_knowledge_base: str, model_type: str) -> str:
-    """Generate V2 seller help - company level section"""
-    print("Generating V2 seller help (company level)...")
+# ============= MANUS V2 GENERATION FUNCTIONS (with LLM fallback) =============
 
-    prompt = get_seller_help_company_v2_prompt(buyer_company_info, seller_knowledge_base)
-
-    def _generate():
-        model = get_llm_model(model_type, max_tokens=3500)
-        response = model.invoke(prompt)
-        return response.content
-
-    try:
-        content = await asyncio.to_thread(_generate)
-        print("V2 seller help (company level) generated successfully")
-        return content
-    except Exception as e:
-        print(f"Error generating V2 seller help (company level): {str(e)}")
-        raise
-
-
-# V2: Generate Seller Help - Solution Level
-async def generate_seller_help_solution_v2(buyer_challenges: str, buyer_persona: str, seller_knowledge_base: str, model_type: str, target_solution: str = None) -> str:
-    """Generate V2 seller help - solution level section"""
-    print("Generating V2 seller help (solution level)...")
-
-    prompt = get_seller_help_solution_v2_prompt(buyer_challenges, buyer_persona, seller_knowledge_base, target_solution)
-
-    def _generate():
-        model = get_llm_model(model_type, max_tokens=4000)
-        response = model.invoke(prompt)
-        return response.content
+async def generate_persona_profile_v2_manus(
+    person_name: str,
+    company_name: str,
+    person_web_data: str,
+    model_type: str,
+    linkedin_url: str = None,
+    job_profile: str = None,
+    linkedin_posts_data: str = None
+) -> str:
+    """Generate V2 persona profile using Manus AI with LLM fallback"""
+    print(f"[Manus] Generating persona profile for {person_name}...")
 
     try:
-        content = await asyncio.to_thread(_generate)
-        print("V2 seller help (solution level) generated successfully")
-        return content
-    except Exception as e:
-        print(f"Error generating V2 seller help (solution level): {str(e)}")
-        raise
+        # Try Manus first
+        prompt = get_manus_persona_v2_prompt(
+            person_name,
+            company_name,
+            person_web_data,
+            linkedin_url,
+            job_profile,
+            linkedin_posts_data
+        )
+
+        print(f"[Manus] Creating persona task for {person_name}...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Persona task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print(f"[Manus] Persona profile for {person_name} generated successfully")
+        return result
+
+    except Exception as manus_error:
+        # Fallback to LLM
+        print(f"[Manus] Persona generation failed: {str(manus_error)}, falling back to LLM...")
+
+        try:
+            print(f"[LLM Fallback] Generating persona profile for {person_name}...")
+            result = await generate_persona_profile_v2(
+                person_web_data,
+                model_type,
+                linkedin_url,
+                job_profile,
+                linkedin_posts_data
+            )
+            print(f"[LLM Fallback] Persona profile for {person_name} generated successfully")
+            return result
+        except Exception as llm_error:
+            print(f"[LLM Fallback] Persona generation also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for persona generation: Manus={str(manus_error)}, LLM={str(llm_error)}")
 
 
-# V2: Generate Seller Use Cases
-async def generate_seller_use_cases_v2(buyer_company_info: str, buyer_persona: str, seller_knowledge_base: str, model_type: str) -> str:
-    """Generate V2 seller use cases section"""
-    print("Generating V2 seller use cases...")
-
-    prompt = get_seller_use_cases_v2_prompt(buyer_company_info, buyer_persona, seller_knowledge_base)
-
-    def _generate():
-        model = get_llm_model(model_type, max_tokens=4000)
-        response = model.invoke(prompt)
-        return response.content
+async def generate_competitor_analysis_v2_manus(
+    buyer_company_name: str,
+    seller_company_name: str,
+    buyer_company_info: str,
+    seller_company_info: str,
+    model_type: str
+) -> str:
+    """Generate V2 competitor analysis using Manus AI with LLM fallback"""
+    print("[Manus] Generating competitor analysis...")
 
     try:
-        content = await asyncio.to_thread(_generate)
-        print("V2 seller use cases generated successfully")
-        return content
-    except Exception as e:
-        print(f"Error generating V2 seller use cases: {str(e)}")
-        raise
+        # Try Manus first
+        prompt = get_manus_competitor_analysis_v2_prompt(
+            buyer_company_name,
+            seller_company_name,
+            buyer_company_info,
+            seller_company_info
+        )
+
+        print("[Manus] Creating competitor analysis task...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Competitor analysis task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print("[Manus] Competitor analysis generated successfully")
+        return result
+
+    except Exception as manus_error:
+        # Fallback to LLM
+        print(f"[Manus] Competitor analysis failed: {str(manus_error)}, falling back to LLM...")
+
+        try:
+            print("[LLM Fallback] Generating competitor analysis...")
+            result = await generate_competitor_analysis_v2(
+                buyer_company_info,
+                seller_company_info,
+                model_type
+            )
+            print("[LLM Fallback] Competitor analysis generated successfully")
+            return result
+        except Exception as llm_error:
+            print(f"[LLM Fallback] Competitor analysis also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for competitor analysis: Manus={str(manus_error)}, LLM={str(llm_error)}")
 
 
-# V2: Main Processing Pipeline
+async def generate_customer_challenges_v2_manus(
+    buyer_company_name: str,
+    buyer_name: str,
+    buyer_company_info: str,
+    buyer_persona: str,
+    model_type: str,
+    buyer_job_profile: str = None,
+    buyer_interest: str = None
+) -> str:
+    """Generate V2 customer challenges using Manus AI with LLM fallback"""
+    print("[Manus] Generating customer challenges...")
+
+    try:
+        # Try Manus first
+        prompt = get_manus_customer_challenges_v2_prompt(
+            buyer_company_name,
+            buyer_name,
+            buyer_company_info,
+            buyer_persona,
+            buyer_job_profile,
+            buyer_interest
+        )
+
+        print("[Manus] Creating customer challenges task...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Customer challenges task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print("[Manus] Customer challenges generated successfully")
+        return result
+
+    except Exception as manus_error:
+        # Fallback to LLM
+        print(f"[Manus] Customer challenges failed: {str(manus_error)}, falling back to LLM...")
+
+        try:
+            print("[LLM Fallback] Generating customer challenges...")
+            result = await generate_customer_challenges_v2(
+                buyer_company_info,
+                buyer_persona,
+                model_type,
+                buyer_interest
+            )
+            print("[LLM Fallback] Customer challenges generated successfully")
+            return result
+        except Exception as llm_error:
+            print(f"[LLM Fallback] Customer challenges also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for customer challenges: Manus={str(manus_error)}, LLM={str(llm_error)}")
+
+
+async def generate_objection_handling_v2_manus(
+    buyer_company_name: str,
+    seller_company_name: str,
+    buyer_persona: str,
+    seller_company_info: str,
+    strategy_context: str,
+    model_type: str
+) -> str:
+    """Generate V2 objection handling using Manus AI with LLM fallback"""
+    print("[Manus] Generating objection handling...")
+
+    try:
+        # Try Manus first
+        prompt = get_manus_objection_handling_v2_prompt(
+            buyer_company_name,
+            seller_company_name,
+            buyer_persona,
+            seller_company_info,
+            strategy_context
+        )
+
+        print("[Manus] Creating objection handling task...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Objection handling task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print("[Manus] Objection handling generated successfully")
+        return result
+
+    except Exception as manus_error:
+        # Fallback to LLM
+        print(f"[Manus] Objection handling failed: {str(manus_error)}, falling back to LLM...")
+
+        try:
+            print("[LLM Fallback] Generating objection handling...")
+            # For LLM fallback, we use seller_company_info instead of seller_knowledge_base
+            result = await generate_objection_handling_v2(
+                buyer_persona,
+                seller_company_info,
+                strategy_context,
+                model_type
+            )
+            print("[LLM Fallback] Objection handling generated successfully")
+            return result
+        except Exception as llm_error:
+            print(f"[LLM Fallback] Objection handling also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for objection handling: Manus={str(manus_error)}, LLM={str(llm_error)}")
+
+
+# ============= COMPREHENSIVE MANUS GENERATION FUNCTIONS (New Unified Structure) =============
+
+async def generate_comprehensive_report_manus(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    seller_name: str,
+    seller_company: str,
+    seller_job_profile: str,
+    model_type: str,
+    buyer_linkedin_url: str = None,
+    seller_linkedin_url: str = None,
+    buyer_linkedin_posts: str = None,
+    seller_linkedin_posts: str = None,
+    seller_brochure: str = None,
+    target_products: str = None
+) -> str:
+    """Generate comprehensive sales intelligence report using Manus AI with LLM fallback"""
+    print("[Manus] Generating comprehensive sales intelligence report...")
+
+    try:
+        # Try Manus first
+        prompt = get_manus_comprehensive_report_prompt(
+            buyer_name,
+            buyer_company,
+            buyer_job_profile,
+            seller_name,
+            seller_company,
+            seller_job_profile,
+            buyer_linkedin_url,
+            seller_linkedin_url,
+            buyer_linkedin_posts,
+            seller_linkedin_posts,
+            seller_brochure,
+            target_products
+        )
+
+        print("[Manus] Creating comprehensive report task...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Comprehensive report task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print("[Manus] Comprehensive sales intelligence report generated successfully")
+        return result
+
+    except Exception as manus_error:
+        # Fallback to LLM
+        print(f"[Manus] Comprehensive report generation failed: {str(manus_error)}, falling back to LLM...")
+
+        try:
+            print("[LLM Fallback] Generating comprehensive report using combined sections...")
+
+            # For LLM fallback, create a simplified comprehensive report
+            fallback_prompt = f"""
+You are an elite B2B sales strategist. Create a comprehensive sales intelligence report for this buyer-seller relationship.
+
+# BUYER:
+- Name: {buyer_name}
+- Company: {buyer_company}
+- Role: {buyer_job_profile}
+{f"- LinkedIn: {buyer_linkedin_url}" if buyer_linkedin_url else ""}
+
+# SELLER:
+- Name: {seller_name}
+- Company: {seller_company}
+- Role: {seller_job_profile}
+{f"- LinkedIn: {seller_linkedin_url}" if seller_linkedin_url else ""}
+
+{"# LINKEDIN POSTS:" + buyer_linkedin_posts if buyer_linkedin_posts else ""}
+{"# SELLER BROCHURE:" + seller_brochure if seller_brochure else ""}
+
+Create a comprehensive report with these chapters:
+1. Detailed Buyer Profile & Persona
+2. Seller Analysis
+3. Company Mapping & Strategic Alignment
+4. Competitive Landscape
+5. Customer Challenges & Pain Points
+6. Objection Handling Strategies
+7. Deal-Closing Strategy
+
+Use markdown formatting with clear headers (##, ###). Be detailed and actionable.
+"""
+
+            def _generate():
+                model = get_llm_model(model_type, max_tokens=8000)
+                response = model.invoke(fallback_prompt)
+                return response.content
+
+            result = await asyncio.to_thread(_generate)
+            print("[LLM Fallback] Comprehensive report generated successfully")
+            return result
+        except Exception as llm_error:
+            print(f"[LLM Fallback] Comprehensive report also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for comprehensive report: Manus={str(manus_error)}, LLM={str(llm_error)}")
+
+
+async def generate_buyer_snapshot_manus(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    model_type: str,
+    buyer_linkedin_url: str = None,
+    buyer_linkedin_posts: str = None
+) -> str:
+    """Generate buyer snapshot (max 100 words) using Manus AI with LLM fallback"""
+    print("[Manus] Generating buyer snapshot...")
+
+    try:
+        # Try Manus first
+        prompt = get_manus_buyer_snapshot_prompt(
+            buyer_name,
+            buyer_company,
+            buyer_job_profile,
+            buyer_linkedin_url,
+            buyer_linkedin_posts
+        )
+
+        print("[Manus] Creating buyer snapshot task...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Buyer snapshot task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print("[Manus] Buyer snapshot generated successfully")
+        return result
+
+    except Exception as manus_error:
+        # Fallback to LLM
+        print(f"[Manus] Buyer snapshot generation failed: {str(manus_error)}, falling back to LLM...")
+
+        try:
+            print("[LLM Fallback] Generating buyer snapshot...")
+
+            fallback_prompt = f"""Create a brief buyer snapshot (MAXIMUM 100 words) for:
+
+Name: {buyer_name}
+Company: {buyer_company}
+Role: {buyer_job_profile}
+
+Include:
+1. Buyer psychology (core traits, decision-making style)
+2. Top 3 buying triggers
+3. Best approach (one sentence)
+
+Format as plain text paragraph, no markdown. Under 100 words.
+
+Example: "[Name] is a [personality] leader focused on [priority]. Top triggers: (1) [trigger], (2) [trigger], (3) [trigger]. Best approach: [recommendation]."
+"""
+
+            def _generate():
+                model = get_llm_model(model_type, max_tokens=300)
+                response = model.invoke(fallback_prompt)
+                return response.content
+
+            result = await asyncio.to_thread(_generate)
+            print("[LLM Fallback] Buyer snapshot generated successfully")
+            return result
+        except Exception as llm_error:
+            print(f"[LLM Fallback] Buyer snapshot also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for buyer snapshot: Manus={str(manus_error)}, LLM={str(llm_error)}")
+
+
+async def generate_keywords_manus(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    seller_name: str,
+    seller_company: str,
+    seller_job_profile: str,
+    model_type: str,
+    buyer_linkedin_posts: str = None,
+    seller_linkedin_posts: str = None
+) -> str:
+    """Generate strategic keywords (5-6) using Manus AI with LLM fallback"""
+    print("[Manus] Generating strategic keywords...")
+
+    try:
+        # Try Manus first
+        prompt = get_manus_keywords_prompt(
+            buyer_name,
+            buyer_company,
+            buyer_job_profile,
+            seller_name,
+            seller_company,
+            seller_job_profile,
+            buyer_linkedin_posts,
+            seller_linkedin_posts
+        )
+
+        print("[Manus] Creating keywords task...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Keywords task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print("[Manus] Strategic keywords generated successfully")
+        return result
+
+    except Exception as manus_error:
+        # Fallback to LLM
+        print(f"[Manus] Keywords generation failed: {str(manus_error)}, falling back to LLM...")
+
+        try:
+            print("[LLM Fallback] Generating keywords...")
+
+            fallback_prompt = f"""Extract 5-6 strategic keywords for this sales opportunity:
+
+BUYER: {buyer_name}, {buyer_job_profile} at {buyer_company}
+SELLER: {seller_name}, {seller_job_profile} at {seller_company}
+
+Keywords should represent:
+- Key buyer pain points/priorities
+- Critical success factors
+- Strategic themes/opportunities
+- Competitive differentiators
+- Core value propositions
+
+Return ONLY keywords as comma-separated list. No explanations. Maximum 6 keywords.
+
+Example: "Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability"
+"""
+
+            def _generate():
+                model = get_llm_model(model_type, max_tokens=200)
+                response = model.invoke(fallback_prompt)
+                return response.content
+
+            result = await asyncio.to_thread(_generate)
+            print("[LLM Fallback] Keywords generated successfully")
+            return result
+        except Exception as llm_error:
+            print(f"[LLM Fallback] Keywords also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for keywords: Manus={str(manus_error)}, LLM={str(llm_error)}")
+
+
+async def generate_all_sections_unified_manus(
+    buyer_name: str,
+    buyer_company: str,
+    buyer_job_profile: str,
+    seller_name: str,
+    seller_company: str,
+    seller_job_profile: str,
+    model_type: str,
+    buyer_linkedin_url: str = None,
+    seller_linkedin_url: str = None,
+    buyer_linkedin_posts: str = None,
+    seller_linkedin_posts: str = None,
+    seller_brochure: str = None,
+    target_products: str = None
+) -> dict:
+    """
+    Generate ALL 3 sections in a single Manus call (OPTIMIZED)
+
+    Returns:
+        dict with keys: 'buyer_snapshot', 'comprehensive_report', 'keywords'
+    """
+    print("[Manus] Generating ALL 3 sections in unified call...")
+
+    try:
+        # Try Manus first with unified prompt
+        prompt = get_manus_unified_all_sections_prompt(
+            buyer_name,
+            buyer_company,
+            buyer_job_profile,
+            seller_name,
+            seller_company,
+            seller_job_profile,
+            buyer_linkedin_url,
+            seller_linkedin_url,
+            buyer_linkedin_posts,
+            seller_linkedin_posts,
+            seller_brochure,
+            target_products
+        )
+
+        print("[Manus] Creating unified task for all 3 sections...")
+        task_id = await create_manus_task(prompt)
+        print(f"[Manus] Unified task created with ID: {task_id}")
+
+        result = await poll_manus_task(task_id)
+        print("[Manus] All sections generated successfully, parsing response...")
+
+        # Parse the response to extract all 3 sections using markers
+        buyer_snapshot = ""
+        comprehensive_report = ""
+        keywords = ""
+
+        # Extract buyer snapshot
+        snapshot_start = result.find("===BUYER_SNAPSHOT_START===")
+        snapshot_end = result.find("===BUYER_SNAPSHOT_END===")
+        if snapshot_start != -1 and snapshot_end != -1:
+            buyer_snapshot = result[snapshot_start + len("===BUYER_SNAPSHOT_START==="):snapshot_end].strip()
+            print(f"[Manus] Extracted buyer snapshot ({len(buyer_snapshot)} chars)")
+
+        # Extract comprehensive report
+        report_start = result.find("===COMPREHENSIVE_REPORT_START===")
+        report_end = result.find("===COMPREHENSIVE_REPORT_END===")
+        if report_start != -1 and report_end != -1:
+            comprehensive_report = result[report_start + len("===COMPREHENSIVE_REPORT_START==="):report_end].strip()
+            print(f"[Manus] Extracted comprehensive report ({len(comprehensive_report)} chars)")
+
+        # Extract keywords
+        keywords_start = result.find("===KEYWORDS_START===")
+        keywords_end = result.find("===KEYWORDS_END===")
+        if keywords_start != -1 and keywords_end != -1:
+            keywords = result[keywords_start + len("===KEYWORDS_START==="):keywords_end].strip()
+            print(f"[Manus] Extracted keywords ({len(keywords)} chars)")
+
+        # Validate all sections were extracted
+        if not buyer_snapshot or not comprehensive_report or not keywords:
+            raise Exception(f"Failed to parse all sections. Snapshot: {bool(buyer_snapshot)}, Report: {bool(comprehensive_report)}, Keywords: {bool(keywords)}")
+
+        print("[Manus] ✓ All 3 sections parsed successfully")
+        return {
+            "buyer_snapshot": buyer_snapshot,
+            "comprehensive_report": comprehensive_report,
+            "keywords": keywords
+        }
+
+    except Exception as manus_error:
+        # Fallback to LLM - generate all 3 sections separately
+        print(f"[Manus] Unified generation failed: {str(manus_error)}, falling back to LLM for all sections...")
+
+        try:
+            print("[LLM Fallback] Generating all 3 sections separately...")
+
+            # Generate buyer snapshot
+            snapshot_prompt = f"""Create a brief buyer snapshot (MAXIMUM 100 words) for:
+
+Name: {buyer_name}
+Company: {buyer_company}
+Role: {buyer_job_profile}
+
+Include:
+1. Buyer psychology (core traits, decision-making style)
+2. Top 3 buying triggers
+3. Best approach (one sentence)
+
+Format as plain text paragraph, no markdown. Under 100 words.
+
+Example: "[Name] is a [personality] leader focused on [priority]. Top triggers: (1) [trigger], (2) [trigger], (3) [trigger]. Best approach: [recommendation]."
+"""
+
+            # Generate comprehensive report
+            report_prompt = f"""
+You are an elite B2B sales strategist. Create a comprehensive sales intelligence report for this buyer-seller relationship.
+
+# BUYER:
+- Name: {buyer_name}
+- Company: {buyer_company}
+- Role: {buyer_job_profile}
+{f"- LinkedIn: {buyer_linkedin_url}" if buyer_linkedin_url else ""}
+
+# SELLER:
+- Name: {seller_name}
+- Company: {seller_company}
+- Role: {seller_job_profile}
+{f"- LinkedIn: {seller_linkedin_url}" if seller_linkedin_url else ""}
+
+{"# LINKEDIN POSTS:" + buyer_linkedin_posts if buyer_linkedin_posts else ""}
+{"# SELLER BROCHURE:" + seller_brochure if seller_brochure else ""}
+
+Create a comprehensive report with these chapters:
+1. Detailed Buyer Profile & Persona
+2. Seller Analysis
+3. Company Mapping & Strategic Alignment
+4. Competitive Landscape
+5. Customer Challenges & Pain Points
+6. Objection Handling Strategies
+7. Deal-Closing Strategy
+
+Use markdown formatting with clear headers (##, ###). Be detailed and actionable.
+"""
+
+            # Generate keywords
+            keywords_prompt = f"""Extract 5-6 strategic keywords for this sales opportunity:
+
+BUYER: {buyer_name}, {buyer_job_profile} at {buyer_company}
+SELLER: {seller_name}, {seller_job_profile} at {seller_company}
+
+Keywords should represent:
+- Key buyer pain points/priorities
+- Critical success factors
+- Strategic themes/opportunities
+- Competitive differentiators
+- Core value propositions
+
+Return ONLY keywords as comma-separated list. No explanations. Maximum 6 keywords.
+
+Example: "Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability"
+"""
+
+            def _generate_all():
+                model = get_llm_model(model_type, max_tokens=8000)
+
+                # Generate all 3 in sequence
+                snapshot_response = model.invoke(snapshot_prompt)
+                report_response = model.invoke(report_prompt)
+                keywords_response = model.invoke(keywords_prompt)
+
+                return {
+                    "buyer_snapshot": snapshot_response.content,
+                    "comprehensive_report": report_response.content,
+                    "keywords": keywords_response.content
+                }
+
+            result_dict = await asyncio.to_thread(_generate_all)
+            print("[LLM Fallback] All 3 sections generated successfully")
+            return result_dict
+
+        except Exception as llm_error:
+            print(f"[LLM Fallback] All sections generation also failed: {str(llm_error)}")
+            raise Exception(f"Both Manus and LLM failed for unified generation: Manus={str(manus_error)}, LLM={str(llm_error)}")
+
+
+# V2: Main Processing Pipeline (NEW UNIFIED STRUCTURE)
 async def process_profile_v2(job_id: str, request, jobs: dict):
-    """V2 Main processing pipeline with all new sections (sequential execution)"""
+    """
+    V2 Main processing pipeline - NEW UNIFIED STRUCTURE
+
+    Generates 3 sections using Manus AI:
+    1. buyer_snapshot - Brief executive summary (100 words max)
+    2. comprehensive_report - Detailed sales intelligence report (all chapters)
+    3. keywords - 5-6 strategic keywords
+
+    Data sources: LinkedIn posts only (no Perplexity research)
+    """
 
     job = jobs[job_id]
 
     try:
-        print(f"\n{'='*80}\nStarting V2 profile generation job: {job_id}\n{'='*80}\n")
+        print(f"\n{'='*80}\nStarting V2 Unified Profile Generation: {job_id}\n{'='*80}\n")
 
-        # Initialize all V2 sections in job structure (LinkedIn insights now integrated in persona)
+        # Initialize 3 sections in job structure (NEW UNIFIED STRUCTURE)
         job["sections"] = {
-            "buyer_persona": {"status": "pending", "content": "", "name": request.buyer_name},
-            "seller_persona": {"status": "pending", "content": "", "name": request.seller_name},
-            "seller_knowledge_base": {"status": "pending", "content": ""},
-            "company_mapping": {"status": "pending", "content": "", "buyer_company": request.buyer_company, "seller_company": request.seller_company},
-            "company_mapping_manus": {"status": "pending", "content": "", "buyer_company": request.buyer_company, "seller_company": request.seller_company},
-            "competitor_analysis": {"status": "pending", "content": ""},
-            "customer_challenges": {"status": "pending", "content": ""},
-            "objection_handling": {"status": "pending", "content": ""},
-            "seller_help_company_level": {"status": "pending", "content": ""},
-            "seller_help_solution_level": {"status": "pending", "content": ""},
-            "seller_use_cases": {"status": "pending", "content": ""},
-            "strategy": {"status": "pending", "content": ""}
+            "buyer_snapshot": {"status": "pending", "content": "", "name": request.buyer_name},
+            "comprehensive_report": {"status": "pending", "content": ""},
+            "keywords": {"status": "pending", "content": ""}
         }
 
-        # Initialize V2 progress tracking (LinkedIn insights now integrated in persona generation)
+        # Initialize progress tracking (simplified for 3-section structure)
         job["progress"] = {
-            "buyer_person_research": "pending",
-            "seller_person_research": "pending",
             "buyer_linkedin_search": "pending",
             "seller_linkedin_search": "pending",
             "buyer_linkedin_scraping": "pending",
             "seller_linkedin_scraping": "pending",
-            "buyer_company_research": "pending",
-            "seller_company_research": "pending",
-            "buyer_persona_generation": "pending",
-            "seller_persona_generation": "pending",
-            "seller_knowledge_base_generation": "pending",
-            "company_mapping_generation": "pending",
-            "company_mapping_manus_generation": "pending",
-            "competitor_analysis_generation": "pending",
-            "customer_challenges_generation": "pending",
-            "objection_handling_generation": "pending",
-            "seller_help_company_generation": "pending",
-            "seller_help_solution_generation": "pending",
-            "seller_use_cases_generation": "pending",
-            "strategy_generation": "pending"
+            "buyer_snapshot_generation": "pending",
+            "comprehensive_report_generation": "pending",
+            "keywords_generation": "pending"
         }
 
         job["data"] = {
-            "buyer_web_data": "",
-            "seller_web_data": "",
             "buyer_post_urls": [],
             "seller_post_urls": [],
             "buyer_scraped_posts": [],
-            "seller_scraped_posts": [],
-            "buyer_company_info": "",
-            "seller_company_info": ""
+            "seller_scraped_posts": []
         }
 
-        # ===== PHASE 1: DATA COLLECTION =====
-        print("\n--- PHASE 1: DATA COLLECTION ---\n")
+        # ===== PHASE 1: DATA COLLECTION (LinkedIn Posts Only) =====
+        print("\n--- PHASE 1: LINKEDIN DATA COLLECTION ---\n")
 
-        # 1.1: Buyer Person Research (Perplexity)
-        print("Step 1.1: Researching buyer person information...")
-        job["progress"]["buyer_person_research"] = "running"
-        try:
-            buyer_web_data = await query_person_information(
-                request.buyer_name,
-                request.buyer_company,
-                request.buyer_linkedin_url,
-                request.buyer_website
-            )
-            job["data"]["buyer_web_data"] = buyer_web_data
-            job["progress"]["buyer_person_research"] = "completed"
-            print("✓ Buyer person research completed")
-        except Exception as e:
-            print(f"✗ Buyer person research failed: {str(e)}")
-            job["progress"]["buyer_person_research"] = "error"
-            job["errors"].append(f"Buyer person research: {str(e)}")
-
-        # 1.2: Seller Person Research (Perplexity)
-        print("\nStep 1.2: Researching seller person information...")
-        job["progress"]["seller_person_research"] = "running"
-        try:
-            seller_web_data = await query_person_information(
-                request.seller_name,
-                request.seller_company,
-                request.seller_linkedin_url,
-                request.seller_website
-            )
-            job["data"]["seller_web_data"] = seller_web_data
-            job["progress"]["seller_person_research"] = "completed"
-            print("✓ Seller person research completed")
-        except Exception as e:
-            print(f"✗ Seller person research failed: {str(e)}")
-            job["progress"]["seller_person_research"] = "error"
-            job["errors"].append(f"Seller person research: {str(e)}")
-
-        # 1.3: Buyer LinkedIn Posts Search
-        print("\nStep 1.3: Searching buyer LinkedIn posts...")
+        # 1.1: Buyer LinkedIn Posts Search
+        print("Step 1.1: Searching buyer LinkedIn posts...")
         job["progress"]["buyer_linkedin_search"] = "running"
         try:
             buyer_post_urls = await search_linkedin_posts(request.buyer_name, request.buyer_company)
@@ -1223,8 +1706,8 @@ async def process_profile_v2(job_id: str, request, jobs: dict):
             job["progress"]["buyer_linkedin_search"] = "error"
             job["errors"].append(f"Buyer LinkedIn search: {str(e)}")
 
-        # 1.4: Seller LinkedIn Posts Search
-        print("\nStep 1.4: Searching seller LinkedIn posts...")
+        # 1.2: Seller LinkedIn Posts Search
+        print("\nStep 1.2: Searching seller LinkedIn posts...")
         job["progress"]["seller_linkedin_search"] = "running"
         try:
             seller_post_urls = await search_linkedin_posts(request.seller_name, request.seller_company)
@@ -1236,8 +1719,8 @@ async def process_profile_v2(job_id: str, request, jobs: dict):
             job["progress"]["seller_linkedin_search"] = "error"
             job["errors"].append(f"Seller LinkedIn search: {str(e)}")
 
-        # 1.5: Buyer LinkedIn Posts Scraping
-        print("\nStep 1.5: Scraping buyer LinkedIn posts...")
+        # 1.3: Buyer LinkedIn Posts Scraping
+        print("\nStep 1.3: Scraping buyer LinkedIn posts...")
         job["progress"]["buyer_linkedin_scraping"] = "running"
         try:
             buyer_scraped_posts = await scrape_linkedin_posts(job["data"]["buyer_post_urls"])
@@ -1249,8 +1732,8 @@ async def process_profile_v2(job_id: str, request, jobs: dict):
             job["progress"]["buyer_linkedin_scraping"] = "error"
             job["errors"].append(f"Buyer post scraping: {str(e)}")
 
-        # 1.6: Seller LinkedIn Posts Scraping
-        print("\nStep 1.6: Scraping seller LinkedIn posts...")
+        # 1.4: Seller LinkedIn Posts Scraping
+        print("\nStep 1.4: Scraping seller LinkedIn posts...")
         job["progress"]["seller_linkedin_scraping"] = "running"
         try:
             seller_scraped_posts = await scrape_linkedin_posts(job["data"]["seller_post_urls"])
@@ -1262,315 +1745,67 @@ async def process_profile_v2(job_id: str, request, jobs: dict):
             job["progress"]["seller_linkedin_scraping"] = "error"
             job["errors"].append(f"Seller post scraping: {str(e)}")
 
-        # 1.7: Buyer Company Research (Perplexity)
-        print("\nStep 1.7: Researching buyer company...")
-        job["progress"]["buyer_company_research"] = "running"
+
+
+        # ===== PHASE 2: GENERATE 3 SECTIONS USING MANUS AI =====
+        print("\n--- PHASE 2: MANUS AI REPORT GENERATION ---\n")
+
+        # Prepare LinkedIn posts data
+        buyer_linkedin_posts_str = str(job["data"]["buyer_scraped_posts"]) if job["data"]["buyer_scraped_posts"] else None
+        seller_linkedin_posts_str = str(job["data"]["seller_scraped_posts"]) if job["data"]["seller_scraped_posts"] else None
+
+        # 2.1: Generate ALL 3 SECTIONS in single unified Manus call (OPTIMIZED)
+        print("Step 2.1: Generating ALL sections in unified call (Manus AI)...")
+        print("This may take several minutes as Manus conducts extensive research...")
+
+        # Mark all sections as running
+        job["sections"]["buyer_snapshot"]["status"] = "running"
+        job["sections"]["comprehensive_report"]["status"] = "running"
+        job["sections"]["keywords"]["status"] = "running"
+        job["progress"]["unified_generation"] = "running"
+
         try:
-            buyer_company_info = await query_company_information(
+            # Single unified call for all 3 sections
+            all_sections = await generate_all_sections_unified_manus(
+                request.buyer_name,
                 request.buyer_company,
-                "buyer",
-                request.buyer_website,
-                request.buyer_industry
-            )
-            job["data"]["buyer_company_info"] = buyer_company_info
-            job["progress"]["buyer_company_research"] = "completed"
-            print("✓ Buyer company research completed")
-        except Exception as e:
-            print(f"✗ Buyer company research failed: {str(e)}")
-            job["progress"]["buyer_company_research"] = "error"
-            job["errors"].append(f"Buyer company research: {str(e)}")
-
-        # 1.8: Seller Company Research (Perplexity)
-        print("\nStep 1.8: Researching seller company...")
-        job["progress"]["seller_company_research"] = "running"
-        try:
-            seller_company_info = await query_company_information(
+                request.buyer_job_profile,
+                request.seller_name,
                 request.seller_company,
-                "seller",
-                request.seller_website
-            )
-            job["data"]["seller_company_info"] = seller_company_info
-            job["progress"]["seller_company_research"] = "completed"
-            print("✓ Seller company research completed")
-        except Exception as e:
-            print(f"✗ Seller company research failed: {str(e)}")
-            job["progress"]["seller_company_research"] = "error"
-            job["errors"].append(f"Seller company research: {str(e)}")
-
-        # ===== PHASE 2: GENERATE BASE SECTIONS =====
-        print("\n--- PHASE 2: GENERATE BASE SECTIONS ---\n")
-
-        # 2.1: Generate Buyer Persona (with LinkedIn insights integrated)
-        print("Step 2.1: Generating buyer persona with integrated LinkedIn insights...")
-        job["sections"]["buyer_persona"]["status"] = "running"
-        job["progress"]["buyer_persona_generation"] = "running"
-        try:
-            # Convert scraped posts to string for the prompt
-            buyer_linkedin_posts_str = str(job["data"]["buyer_scraped_posts"]) if job["data"]["buyer_scraped_posts"] else None
-
-            buyer_persona = await generate_persona_profile_v2(
-                job["data"]["buyer_web_data"],
+                request.seller_job_profile,
                 request.prompt_type,
                 request.buyer_linkedin_url,
-                request.buyer_job_profile,
-                buyer_linkedin_posts_str
-            )
-            job["sections"]["buyer_persona"]["content"] = buyer_persona
-            job["sections"]["buyer_persona"]["status"] = "completed"
-            job["progress"]["buyer_persona_generation"] = "completed"
-            print("✓ Buyer persona with integrated LinkedIn insights generated")
-        except Exception as e:
-            print(f"✗ Buyer persona generation failed: {str(e)}")
-            job["sections"]["buyer_persona"]["status"] = "error"
-            job["progress"]["buyer_persona_generation"] = "error"
-            job["errors"].append(f"Buyer persona: {str(e)}")
-
-        # 2.2: Generate Seller Persona (with LinkedIn insights integrated)
-        print("\nStep 2.2: Generating seller persona with integrated LinkedIn insights...")
-        job["sections"]["seller_persona"]["status"] = "running"
-        job["progress"]["seller_persona_generation"] = "running"
-        try:
-            # Convert scraped posts to string for the prompt
-            seller_linkedin_posts_str = str(job["data"]["seller_scraped_posts"]) if job["data"]["seller_scraped_posts"] else None
-
-            seller_persona = await generate_persona_profile_v2(
-                job["data"]["seller_web_data"],
-                request.prompt_type,
                 request.seller_linkedin_url,
-                request.seller_job_profile,
-                seller_linkedin_posts_str
-            )
-            job["sections"]["seller_persona"]["content"] = seller_persona
-            job["sections"]["seller_persona"]["status"] = "completed"
-            job["progress"]["seller_persona_generation"] = "completed"
-            print("✓ Seller persona with integrated LinkedIn insights generated")
-        except Exception as e:
-            print(f"✗ Seller persona generation failed: {str(e)}")
-            job["sections"]["seller_persona"]["status"] = "error"
-            job["progress"]["seller_persona_generation"] = "error"
-            job["errors"].append(f"Seller persona: {str(e)}")
-
-        # 2.3: Generate Seller Knowledge Base
-        print("\nStep 2.3: Generating seller knowledge base...")
-        job["sections"]["seller_knowledge_base"]["status"] = "running"
-        job["progress"]["seller_knowledge_base_generation"] = "running"
-        try:
-            seller_knowledge_base = await generate_seller_knowledge_base_v2(
-                job["data"]["seller_company_info"],
-                request.prompt_type,
-                request.seller_brochure
-            )
-            job["sections"]["seller_knowledge_base"]["content"] = seller_knowledge_base
-            job["sections"]["seller_knowledge_base"]["status"] = "completed"
-            job["progress"]["seller_knowledge_base_generation"] = "completed"
-            print("✓ Seller knowledge base generated")
-        except Exception as e:
-            print(f"✗ Seller knowledge base failed: {str(e)}")
-            job["sections"]["seller_knowledge_base"]["status"] = "error"
-            job["progress"]["seller_knowledge_base_generation"] = "error"
-            job["errors"].append(f"Seller knowledge base: {str(e)}")
-
-        # 2.4: Generate Company Mapping (LLM)
-        print("\nStep 2.4: Generating company mapping...")
-        job["sections"]["company_mapping"]["status"] = "running"
-        job["progress"]["company_mapping_generation"] = "running"
-        try:
-            company_mapping = await generate_company_mapping(
-                job["data"]["buyer_company_info"],
-                job["data"]["seller_company_info"],
-                request.prompt_type,
-                request.buyer_job_profile
-            )
-            job["sections"]["company_mapping"]["content"] = company_mapping
-            job["sections"]["company_mapping"]["status"] = "completed"
-            job["progress"]["company_mapping_generation"] = "completed"
-            print("✓ Company mapping generated")
-        except Exception as e:
-            print(f"✗ Company mapping failed: {str(e)}")
-            job["sections"]["company_mapping"]["status"] = "error"
-            job["progress"]["company_mapping_generation"] = "error"
-            job["errors"].append(f"Company mapping: {str(e)}")
-
-        # 2.5: Generate Company Mapping (Manus)
-        print("\nStep 2.5: Generating company mapping (Manus)...")
-        job["sections"]["company_mapping_manus"]["status"] = "running"
-        job["progress"]["company_mapping_manus_generation"] = "running"
-        try:
-            company_mapping_manus = await generate_company_mapping_manus(
-                request.buyer_company,
-                request.seller_company,
-                request.buyer_job_profile
-            )
-            job["sections"]["company_mapping_manus"]["content"] = company_mapping_manus
-            job["sections"]["company_mapping_manus"]["status"] = "completed"
-            job["progress"]["company_mapping_manus_generation"] = "completed"
-            print("✓ Company mapping (Manus) generated")
-        except Exception as e:
-            print(f"✗ Company mapping (Manus) failed: {str(e)}")
-            job["sections"]["company_mapping_manus"]["status"] = "error"
-            job["progress"]["company_mapping_manus_generation"] = "error"
-            job["errors"].append(f"Company mapping (Manus): {str(e)}")
-
-        # ===== PHASE 3: GENERATE ADVANCED SECTIONS =====
-        print("\n--- PHASE 3: GENERATE ADVANCED SECTIONS ---\n")
-
-        # 3.1: Generate Competitor Analysis
-        print("Step 3.1: Generating competitor analysis...")
-        job["sections"]["competitor_analysis"]["status"] = "running"
-        job["progress"]["competitor_analysis_generation"] = "running"
-        try:
-            competitor_analysis = await generate_competitor_analysis_v2(
-                job["data"]["buyer_company_info"],
-                job["data"]["seller_company_info"],
-                request.prompt_type
-            )
-            job["sections"]["competitor_analysis"]["content"] = competitor_analysis
-            job["sections"]["competitor_analysis"]["status"] = "completed"
-            job["progress"]["competitor_analysis_generation"] = "completed"
-            print("✓ Competitor analysis generated")
-        except Exception as e:
-            print(f"✗ Competitor analysis failed: {str(e)}")
-            job["sections"]["competitor_analysis"]["status"] = "error"
-            job["progress"]["competitor_analysis_generation"] = "error"
-            job["errors"].append(f"Competitor analysis: {str(e)}")
-
-        # 3.2: Generate Customer Challenges
-        print("\nStep 3.2: Generating customer challenges...")
-        job["sections"]["customer_challenges"]["status"] = "running"
-        job["progress"]["customer_challenges_generation"] = "running"
-        try:
-            customer_challenges = await generate_customer_challenges_v2(
-                job["data"]["buyer_company_info"],
-                job["sections"]["buyer_persona"]["content"],
-                request.prompt_type,
-                request.buyer_interest
-            )
-            job["sections"]["customer_challenges"]["content"] = customer_challenges
-            job["sections"]["customer_challenges"]["status"] = "completed"
-            job["progress"]["customer_challenges_generation"] = "completed"
-            print("✓ Customer challenges generated")
-        except Exception as e:
-            print(f"✗ Customer challenges failed: {str(e)}")
-            job["sections"]["customer_challenges"]["status"] = "error"
-            job["progress"]["customer_challenges_generation"] = "error"
-            job["errors"].append(f"Customer challenges: {str(e)}")
-
-        # 3.3: Generate Seller Help - Company Level
-        print("\nStep 3.3: Generating seller help (company level)...")
-        job["sections"]["seller_help_company_level"]["status"] = "running"
-        job["progress"]["seller_help_company_generation"] = "running"
-        try:
-            seller_help_company = await generate_seller_help_company_v2(
-                job["data"]["buyer_company_info"],
-                job["sections"]["seller_knowledge_base"]["content"],
-                request.prompt_type
-            )
-            job["sections"]["seller_help_company_level"]["content"] = seller_help_company
-            job["sections"]["seller_help_company_level"]["status"] = "completed"
-            job["progress"]["seller_help_company_generation"] = "completed"
-            print("✓ Seller help (company level) generated")
-        except Exception as e:
-            print(f"✗ Seller help (company level) failed: {str(e)}")
-            job["sections"]["seller_help_company_level"]["status"] = "error"
-            job["progress"]["seller_help_company_generation"] = "error"
-            job["errors"].append(f"Seller help (company level): {str(e)}")
-
-        # 3.4: Generate Seller Help - Solution Level
-        print("\nStep 3.4: Generating seller help (solution level)...")
-        job["sections"]["seller_help_solution_level"]["status"] = "running"
-        job["progress"]["seller_help_solution_generation"] = "running"
-        try:
-            seller_help_solution = await generate_seller_help_solution_v2(
-                job["sections"]["customer_challenges"]["content"],
-                job["sections"]["buyer_persona"]["content"],
-                job["sections"]["seller_knowledge_base"]["content"],
-                request.prompt_type,
+                buyer_linkedin_posts_str,
+                seller_linkedin_posts_str,
+                request.seller_brochure,
                 request.seller_target_solution
             )
-            job["sections"]["seller_help_solution_level"]["content"] = seller_help_solution
-            job["sections"]["seller_help_solution_level"]["status"] = "completed"
-            job["progress"]["seller_help_solution_generation"] = "completed"
-            print("✓ Seller help (solution level) generated")
-        except Exception as e:
-            print(f"✗ Seller help (solution level) failed: {str(e)}")
-            job["sections"]["seller_help_solution_level"]["status"] = "error"
-            job["progress"]["seller_help_solution_generation"] = "error"
-            job["errors"].append(f"Seller help (solution level): {str(e)}")
 
-        # 3.5: Generate Seller Use Cases
-        print("\nStep 3.5: Generating seller use cases...")
-        job["sections"]["seller_use_cases"]["status"] = "running"
-        job["progress"]["seller_use_cases_generation"] = "running"
-        try:
-            seller_use_cases = await generate_seller_use_cases_v2(
-                job["data"]["buyer_company_info"],
-                job["sections"]["buyer_persona"]["content"],
-                job["sections"]["seller_knowledge_base"]["content"],
-                request.prompt_type
-            )
-            job["sections"]["seller_use_cases"]["content"] = seller_use_cases
-            job["sections"]["seller_use_cases"]["status"] = "completed"
-            job["progress"]["seller_use_cases_generation"] = "completed"
-            print("✓ Seller use cases generated")
-        except Exception as e:
-            print(f"✗ Seller use cases failed: {str(e)}")
-            job["sections"]["seller_use_cases"]["status"] = "error"
-            job["progress"]["seller_use_cases_generation"] = "error"
-            job["errors"].append(f"Seller use cases: {str(e)}")
+            # Update all sections with results
+            job["sections"]["buyer_snapshot"]["content"] = all_sections["buyer_snapshot"]
+            job["sections"]["buyer_snapshot"]["status"] = "completed"
+            print("✓ Buyer snapshot extracted")
 
-        # 3.6: Generate Deal Strategy (Manus with LLM fallback)
-        print("\nStep 3.6: Generating deal-closing strategy...")
-        job["sections"]["strategy"]["status"] = "running"
-        job["progress"]["strategy_generation"] = "running"
-        try:
-            # Try Manus first
-            try:
-                strategy = await generate_strategy_manus(
-                    job["sections"]["buyer_persona"]["content"],
-                    job["sections"]["seller_persona"]["content"],
-                    request.buyer_job_profile,
-                    request.seller_target_solution
-                )
-                print("✓ Strategy generated (Manus)")
-            except Exception as manus_error:
-                print(f"⊘ Manus strategy failed: {str(manus_error)}, falling back to LLM")
-                # Fallback to LLM
-                strategy = await generate_strategy(
-                    job["sections"]["buyer_persona"]["content"],
-                    job["sections"]["seller_persona"]["content"],
-                    request.prompt_type
-                )
-                print("✓ Strategy generated (LLM fallback)")
+            job["sections"]["comprehensive_report"]["content"] = all_sections["comprehensive_report"]
+            job["sections"]["comprehensive_report"]["status"] = "completed"
+            print("✓ Comprehensive report extracted")
 
-            job["sections"]["strategy"]["content"] = strategy
-            job["sections"]["strategy"]["status"] = "completed"
-            job["progress"]["strategy_generation"] = "completed"
-        except Exception as e:
-            print(f"✗ Strategy generation failed: {str(e)}")
-            job["sections"]["strategy"]["status"] = "error"
-            job["progress"]["strategy_generation"] = "error"
-            job["errors"].append(f"Strategy: {str(e)}")
+            job["sections"]["keywords"]["content"] = all_sections["keywords"]
+            job["sections"]["keywords"]["status"] = "completed"
+            print("✓ Keywords extracted")
 
-        # 3.7: Generate Objection Handling (depends on strategy)
-        print("\nStep 3.7: Generating objection handling...")
-        job["sections"]["objection_handling"]["status"] = "running"
-        job["progress"]["objection_handling_generation"] = "running"
-        try:
-            objection_handling = await generate_objection_handling_v2(
-                job["sections"]["buyer_persona"]["content"],
-                job["sections"]["seller_knowledge_base"]["content"],
-                job["sections"]["strategy"]["content"][:2000],  # Truncate strategy for context
-                request.prompt_type
-            )
-            job["sections"]["objection_handling"]["content"] = objection_handling
-            job["sections"]["objection_handling"]["status"] = "completed"
-            job["progress"]["objection_handling_generation"] = "completed"
-            print("✓ Objection handling generated")
+            job["progress"]["unified_generation"] = "completed"
+            print("\n✓✓✓ All 3 sections generated successfully in single call! ✓✓✓")
+
         except Exception as e:
-            print(f"✗ Objection handling failed: {str(e)}")
-            job["sections"]["objection_handling"]["status"] = "error"
-            job["progress"]["objection_handling_generation"] = "error"
-            job["errors"].append(f"Objection handling: {str(e)}")
+            print(f"✗ Unified generation failed: {str(e)}")
+            # Mark all sections as error
+            job["sections"]["buyer_snapshot"]["status"] = "error"
+            job["sections"]["comprehensive_report"]["status"] = "error"
+            job["sections"]["keywords"]["status"] = "error"
+            job["progress"]["unified_generation"] = "error"
+            job["errors"].append(f"Unified generation: {str(e)}")
 
         # Mark job as completed
         job["status"] = "completed"
@@ -1597,5 +1832,3 @@ async def process_profile_v2(job_id: str, request, jobs: dict):
 
     except Exception as e:
         print(f"Job {job_id} failed with error: {str(e)}")
-        job["status"] = "error"
-        job["errors"].append(f"Unexpected error: {str(e)}")        

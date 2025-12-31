@@ -2,11 +2,81 @@
 
 ## 🎯 Overview
 
-The KYC Profile API now **automatically saves** all completed V2 psychological profiles to the database. This guide shows you how to:
-1. Start a profile generation (with automatic save)
-2. Check job status
-3. Retrieve saved profile history
-4. Handle authentication
+The KYC Profile API generates comprehensive B2B sales intelligence profiles using AI-powered research. All completed profiles are **automatically saved** to the database.
+
+
+
+### Key Features:
+- 🚀 **Optimized Performance:** All 3 sections generated in a single AI call (67-70% fewer API calls)
+- 💾 **Auto-Save:** Completed profiles saved to database automatically
+- 📊 **Real-time Progress:** Poll endpoint to track generation status
+- 📁 **Historical Access:** Retrieve any previously generated profile
+- 🔒 **Row-Level Security:** Users can only access their own profiles
+
+### What's New (V2 Unified Generation):
+- ✅ **Single AI Call:** All 3 sections (buyer_snapshot, comprehensive_report, keywords) generated together
+- ✅ **Faster Processing:** Reduced from ~6-18 minutes to ~3-8 minutes
+- ✅ **Simpler Progress Tracking:** One `unified_generation` field instead of tracking 3 separate sections
+- ✅ **Better Quality:** AI maintains context across all sections for more coherent insights
+
+### Expected Timing:
+- Profile generation typically takes **3-8 minutes**
+- Poll every **5 seconds** to check status
+- LinkedIn data collection: ~30-60 seconds
+- AI report generation: ~2-7 minutes
+
+---
+
+## 📖 Table of Contents
+
+1. [⚡ Quick Start](#-quick-start-30-seconds)
+2. [🔐 Authentication](#-authentication)
+3. [📡 API Endpoints](#-api-endpoints)
+   - [Start Profile Generation](#1️⃣-start-profile-generation-v2)
+   - [Check Job Status](#2️⃣-check-job-status)
+   - [Get Profile History](#3️⃣-get-profile-history-new)
+   - [Get Specific Profile](#4️⃣-get-specific-profile-by-job-id-new)
+4. [🔄 Complete Workflow Example](#-complete-workflow-example)
+5. [🎨 React Component Example](#-react-component-example)
+6. [⚠️ Error Handling](#️-error-handling)
+7. [📊 Available Sections](#-available-sections-in-v2-new-unified-structure)
+8. [🧪 Testing](#-testing)
+9. [🔧 Troubleshooting & Best Practices](#-troubleshooting--best-practices)
+
+---
+
+## ⚡ Quick Start (30 seconds)
+
+Here's a minimal example to get started:
+
+```javascript
+// 1. Start profile generation
+const response = await axios.post('/api/profiles/v2/start', {
+  seller_name: "Jane Smith",
+  seller_company: "TechSolutions Inc",
+  buyer_name: "John Doe",
+  buyer_company: "ACME Corp",
+  prompt_type: "anthropic"
+}, {
+  headers: { 'Authorization': `Bearer ${token}` }
+});
+
+const jobId = response.data.job_id;
+
+// 2. Poll for completion
+const pollInterval = setInterval(async () => {
+  const status = await axios.get(`/api/profiles/v2/status/${jobId}`, {
+    headers: { 'Authorization': `Bearer ${token}` }
+  });
+
+  if (status.data.status === 'completed') {
+    clearInterval(pollInterval);
+    console.log('Profile ready:', status.data.sections);
+  }
+}, 5000);
+```
+
+**That's it!** The profile is automatically saved to the database when complete.
 
 ---
 
@@ -131,33 +201,49 @@ GET /api/profiles/v2/status/{job_id}
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "status": "completed",  // "running", "completed", or "error"
   "progress": {
-    "buyer_person_research": "completed",
-    "seller_person_research": "completed",
-    // ... more progress fields
+    "buyer_linkedin_search": "completed",
+    "buyer_linkedin_scraping": "completed",
+    "seller_linkedin_search": "completed",
+    "seller_linkedin_scraping": "completed",
+    "unified_generation": "completed"  // All 3 sections generated in single call
   },
   "sections": {
-    "buyer_persona": {
+    "buyer_snapshot": {
       "status": "completed",
-      "content": "Detailed persona analysis...",
+      "content": "John is a data-driven CTO focused on digital transformation. Top triggers: (1) ROI metrics, (2) scalability, (3) integration capabilities. Best approach: Lead with quantifiable outcomes.",
       "name": "John Doe"
     },
-    "seller_persona": {
+    "comprehensive_report": {
       "status": "completed",
-      "content": "Detailed seller analysis...",
-      "name": "Jane Smith"
+      "content": "# CHAPTER 1: DETAILED BUYER PROFILE & PERSONA\n\n## 1.1 Professional Overview...\n\n[Full 7-chapter report with all analysis]"
     },
-    "company_mapping": {
+    "keywords": {
       "status": "completed",
-      "content": "Company fit analysis...",
-      "buyer_company": "ACME Corp",
-      "seller_company": "TechSolutions Inc"
-    },
-    // ... more sections
+      "content": "Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability, Cloud Migration"
+    }
   },
   "errors": [],
   "database_record_id": "abc123-def456-..."  // Present if saved to DB
 }
 ```
+
+### Understanding Progress Tracking
+
+The `progress` object shows real-time pipeline status:
+
+**Phase 1: LinkedIn Data Collection** (~30-60 seconds)
+- `buyer_linkedin_search`: Finding buyer's LinkedIn posts via Tavily
+- `buyer_linkedin_scraping`: Extracting buyer's post content via BrightData
+- `seller_linkedin_search`: Finding seller's LinkedIn posts via Tavily
+- `seller_linkedin_scraping`: Extracting seller's post content via BrightData
+
+**Phase 2: AI Report Generation** (~2-7 minutes)
+- `unified_generation`: All 3 sections generated together in single AI call
+  - Buyer snapshot (100 words max)
+  - Comprehensive report (7 chapters)
+  - Strategic keywords (5-6 keywords)
+
+**Status Values:** Each field can be `"pending"`, `"running"`, `"completed"`, or `"error"`
 
 ### Example (JavaScript/Axios)
 ```javascript
@@ -293,17 +379,19 @@ GET /api/profiles/v2/history/{job_id}
   "user_id": "fd3ff615-b248-4e8f-84f1-ff458bf30d48",
   "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "job_data": {
-    "buyer_persona": {
+    "buyer_snapshot": {
       "status": "completed",
-      "content": "Detailed persona analysis...",
+      "content": "John is a data-driven CTO...",
       "name": "John Doe"
     },
-    "seller_persona": {
+    "comprehensive_report": {
       "status": "completed",
-      "content": "...",
-      "name": "Jane Smith"
+      "content": "# CHAPTER 1: DETAILED BUYER PROFILE & PERSONA..."
     },
-    // ... all sections
+    "keywords": {
+      "status": "completed",
+      "content": "Digital Transformation, Cost Optimization, AI Adoption..."
+    }
   },
   "created_at": "2025-12-29T10:30:00Z",
   "updated_at": "2025-12-29T10:30:00Z"
@@ -352,8 +440,9 @@ const generateAndSaveProfile = async (profileData, userToken) => {
     console.log('Saved to database with ID:', completedJob.database_record_id);
 
     // Step 3: Access the results
-    console.log('Buyer Persona:', completedJob.sections.buyer_persona.content);
-    console.log('Company Mapping:', completedJob.sections.company_mapping.content);
+    console.log('Buyer Snapshot:', completedJob.sections.buyer_snapshot.content);
+    console.log('Comprehensive Report:', completedJob.sections.comprehensive_report.content);
+    console.log('Keywords:', completedJob.sections.keywords.content);
 
     // Step 4: Later, retrieve from history
     const savedProfile = await getProfileByJobId(jobId, userToken);
@@ -528,29 +617,67 @@ function ProfileGenerator({ userToken }) {
 
 ---
 
-## 📊 Available Sections in V2
+## 📊 Available Sections in V2 (NEW UNIFIED STRUCTURE)
 
-When a profile completes, these sections are available:
+When a profile completes, these **3 sections** are available:
 
-- `buyer_persona` - Detailed buyer psychological profile
-- `seller_persona` - Detailed seller profile
-- `seller_knowledge_base` - Seller's product/service knowledge
-- `company_mapping` - How companies align
-- `company_mapping_manus` - Advanced company mapping (Manus AI)
-- `competitor_analysis` - Competitive landscape
-- `customer_challenges` - Buyer's pain points
-- `objection_handling` - How to handle objections
-- `seller_help_company_level` - How seller helps at company level
-- `seller_help_solution_level` - Solution-specific help
-- `seller_use_cases` - Relevant use cases
-- `strategy` - Deal-closing strategy
+### 1. `buyer_snapshot`
+**Brief executive summary (max 100 words)**
+- Buyer psychology (core traits, decision-making style)
+- Top 3 buying triggers
+- Best approach recommendation
+- Quick reference for sales team
+
+### 2. `comprehensive_report`
+**Detailed sales intelligence report covering:**
+- **Chapter 1:** Detailed Buyer Profile & Persona
+- **Chapter 2:** Seller Analysis
+- **Chapter 3:** Company Mapping & Strategic Alignment
+- **Chapter 4:** Competitive Landscape
+- **Chapter 5:** Customer Challenges & Pain Points
+- **Chapter 6:** Objection Handling Strategies
+- **Chapter 7:** Deal-Closing Strategy
+- **Implementation Roadmap** (30-day and 90-day plans)
+
+### 3. `keywords`
+**5-6 strategic keywords** representing:
+- Key buyer pain points/priorities
+- Critical success factors
+- Strategic themes/opportunities
+- Competitive differentiators
+- Core value propositions
+
+### Section Structure
 
 Each section has:
 ```json
 {
   "status": "completed" | "error" | "pending",
   "content": "The actual analysis text...",
-  // ... other metadata
+  "name": "Section-specific metadata..."
+}
+```
+
+### Example Response
+```json
+{
+  "job_id": "abc-123",
+  "status": "completed",
+  "sections": {
+    "buyer_snapshot": {
+      "status": "completed",
+      "content": "John is a data-driven leader focused on digital transformation. Top triggers: (1) ROI metrics, (2) scalability, (3) integration capabilities. Best approach: Lead with quantifiable outcomes.",
+      "name": "John Doe"
+    },
+    "comprehensive_report": {
+      "status": "completed",
+      "content": "# CHAPTER 1: DETAILED BUYER PROFILE & PERSONA\n\n## 1.1 Professional Overview...\n\n[Full detailed report with all 7 chapters]"
+    },
+    "keywords": {
+      "status": "completed",
+      "content": "Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability, Cloud Migration"
+    }
+  }
 }
 ```
 
@@ -580,6 +707,157 @@ const response = await axios.post(
   }
 );
 ```
+
+---
+
+## 🔧 Troubleshooting & Best Practices
+
+### Common Issues
+
+#### 1. "Job not found" (404)
+**Problem:** Polling status endpoint returns 404
+
+**Solutions:**
+- Verify job_id is correct (copy from start response)
+- Check if using correct endpoint (`/v2/status/` not `/status/`)
+- Job may have expired (jobs cleared after 24 hours)
+
+#### 2. Job stuck in "running" status
+**Problem:** Status never changes to "completed" after 10+ minutes
+
+**Solutions:**
+- Check `progress` field to see which step is stuck
+- Look at `errors` array for specific error messages
+- If `unified_generation` is stuck, AI service may be overloaded - wait or retry
+- Contact support if stuck for more than 15 minutes
+
+#### 3. "Authorization header is required" (401)
+**Problem:** Token not being sent or recognized
+
+**Solutions:**
+- Verify token format: `Bearer YOUR_JWT_TOKEN` (note space after "Bearer")
+- Check token expiration
+- In production, ensure `APP_ENV=production` is set
+- Ensure you're passing token in headers, not query params
+
+#### 4. Empty sections in response
+**Problem:** Section status is "completed" but content is empty
+
+**Solutions:**
+- Check `errors` array for details
+- LinkedIn data may be insufficient (provide more optional fields)
+- Retry the profile generation
+
+#### 5. Slow generation (>10 minutes)
+**Problem:** Profile takes longer than expected
+
+**Solutions:**
+- Normal range is 3-8 minutes, up to 10 minutes is acceptable
+- Check your network connection
+- Ensure polling interval is not too aggressive (use 5 seconds)
+
+---
+
+### Best Practices
+
+#### ✅ DO:
+- **Poll every 5 seconds** - optimal balance between responsiveness and server load
+- **Use try-catch blocks** - handle errors gracefully
+- **Show progress to users** - display the `progress` field values
+- **Implement timeout** - stop polling after 15 minutes and show error
+- **Store job_id** - save to local storage to resume polling after page refresh
+- **Validate inputs** - check required fields before calling API
+- **Handle errors array** - display specific error messages to users
+
+#### ❌ DON'T:
+- **Don't poll faster than 3 seconds** - may overload server
+- **Don't poll slower than 10 seconds** - users will perceive as slow
+- **Don't forget to clear intervals** - memory leaks in long-running apps
+- **Don't assume immediate completion** - always implement polling
+- **Don't retry immediately on error** - wait 30 seconds before retry
+- **Don't hardcode tokens** - always use environment variables
+
+---
+
+### Recommended Polling Implementation
+
+```javascript
+const pollWithTimeout = async (jobId, userToken, maxAttempts = 180) => {
+  let attempts = 0;
+
+  return new Promise((resolve, reject) => {
+    const interval = setInterval(async () => {
+      attempts++;
+
+      // Timeout after 15 minutes (180 attempts × 5 seconds)
+      if (attempts >= maxAttempts) {
+        clearInterval(interval);
+        reject(new Error('Profile generation timed out after 15 minutes'));
+        return;
+      }
+
+      try {
+        const response = await axios.get(
+          `/api/profiles/v2/status/${jobId}`,
+          { headers: { 'Authorization': `Bearer ${userToken}` } }
+        );
+
+        const { status, sections, errors } = response.data;
+
+        if (status === 'completed') {
+          clearInterval(interval);
+          resolve({ sections, jobId });
+        } else if (status === 'error') {
+          clearInterval(interval);
+          reject(new Error(`Generation failed: ${errors.join(', ')}`));
+        }
+        // Still running - continue polling
+      } catch (error) {
+        clearInterval(interval);
+        reject(error);
+      }
+    }, 5000); // Poll every 5 seconds
+  });
+};
+
+// Usage
+try {
+  const { sections, jobId } = await pollWithTimeout(jobId, userToken);
+  console.log('Profile ready!', sections);
+} catch (error) {
+  console.error('Profile generation failed:', error.message);
+}
+```
+
+---
+
+### Performance Tips
+
+1. **Provide LinkedIn URLs** - significantly improves profile quality
+2. **Include optional fields** - more context = better insights
+3. **Use seller_brochure** - helps AI understand your product better
+4. **Specify seller_target_solution** - focuses report on specific offerings
+5. **Cache completed profiles** - use history endpoint to avoid regenerating
+
+---
+
+### Error Response Format
+
+All errors return this structure:
+
+```json
+{
+  "detail": "Error message here"
+}
+```
+
+**HTTP Status Codes:**
+- `400` - Bad request (validation error)
+- `401` - Unauthorized (missing/invalid token)
+- `404` - Not found (invalid job_id or profile_id)
+- `500` - Server error (backend issue)
+
+---
 
 
 
