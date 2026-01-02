@@ -46,7 +46,7 @@ async def get_current_user_settings(user_id: str = Depends(get_user_id_from_toke
     supabase = g_vars["supabase"]
     try:
         response = supabase.table("user_configs").select(
-            "bot_name, selected_persona, custom_prompt, answer_styles, meeting_domains"
+            "bot_name, selected_persona, custom_prompt, answer_styles, meeting_domains, strategic_keywords, executive_snapshot"
         ).eq("user_id", user_id).single().execute()
 
         if response.data:
@@ -55,7 +55,9 @@ async def get_current_user_settings(user_id: str = Depends(get_user_id_from_toke
                 selectedPersona=response.data.get("selected_persona", "balanced"),
                 customPrompt=response.data.get("custom_prompt", ""),
                 selectedAnswerStyles=response.data.get("answer_styles", []),
-                meetingDomains=response.data.get("meeting_domains", [])
+                meetingDomains=response.data.get("meeting_domains", []),
+                strategic_keywords=response.data.get("strategic_keywords", []),
+                executive_snapshot=response.data.get("executive_snapshot", "")
             )
         return SettingsModel()
     except Exception:
