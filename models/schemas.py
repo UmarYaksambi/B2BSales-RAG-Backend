@@ -90,6 +90,8 @@ class SettingsModel(BaseModel):
     custom_prompt: Optional[str] = Field(default="", alias="customPrompt")
     selected_answer_styles: Optional[List[str]] = Field(default=[], alias="selectedAnswerStyles")
     meeting_domains: Optional[List[str]] = Field(default=["General Sales"], alias="meetingDomains")
+    strategic_keywords: Optional[List[str]] = Field(default=None)
+    executive_snapshot: Optional[str] = Field(default=None)
 
 class MeetingGoalBase(BaseModel):
     goal_description: str = Field(..., json_schema_extra={"example": "Secure a follow-up meeting with the CTO."})

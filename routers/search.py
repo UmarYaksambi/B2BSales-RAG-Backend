@@ -62,7 +62,10 @@ async def ask_question(
     if settings.custom_prompt:
         system_prompt = (
             f"**User's Custom Instructions:**\n{settings.custom_prompt}\n\n"
-            f"**Core Task:**\n{system_prompt}"
+            f"**Executive Snapshot:**\n{settings.executive_snapshot}\n\n"
+            f"**Strategic Keywords:** {settings.strategic_keywords}. "
+            f"Use these keywords in the answer and highlight them in ***bold italics***.\n\n"
+            f"**Core Task:**\n{system_prompt}\n\n"
             f"Respond **strictly in Markdown format**."
         )
 

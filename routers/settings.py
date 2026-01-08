@@ -36,10 +36,15 @@ async def update_settings(
         "custom_prompt": settings.custom_prompt,
         "answer_styles": settings.selected_answer_styles,
         "meeting_domains": settings.meeting_domains,
-        "updated_at": "now()",
+        "updated_at": "now()", 
     }
     
-    # Use upsert to handle both insert and update cases atomically
+    if settings.strategic_keywords is not None:
+        update_data["strategic_keywords"] = settings.strategic_keywords
+        
+    if settings.executive_snapshot is not None:
+        update_data["executive_snapshot"] = settings.executive_snapshot
+    
     supabase.table("user_configs").upsert(update_data, on_conflict="user_id").execute()
     
     return settings

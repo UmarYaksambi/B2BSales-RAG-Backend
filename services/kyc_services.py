@@ -22,23 +22,15 @@ from core.kyc_prompts import (
     MOCK_INTERNAL_DATA,
     # V2 prompts
     get_persona_profile_v2_prompt,
-    get_linkedin_insights_v2_prompt,
-    get_seller_knowledge_base_v2_prompt,
     get_competitor_analysis_v2_prompt,
     get_customer_challenges_v2_prompt,
     get_objection_handling_v2_prompt,
-    get_seller_help_company_v2_prompt,
-    get_seller_help_solution_v2_prompt,
-    get_seller_use_cases_v2_prompt,
     # Manus V2 prompts
     get_manus_persona_v2_prompt,
     get_manus_competitor_analysis_v2_prompt,
     get_manus_customer_challenges_v2_prompt,
     get_manus_objection_handling_v2_prompt,
     # Comprehensive Manus prompts (New unified structure)
-    get_manus_comprehensive_report_prompt,
-    get_manus_buyer_snapshot_prompt,
-    get_manus_keywords_prompt,
     get_manus_unified_all_sections_prompt
 )
 
@@ -886,51 +878,6 @@ async def process_profile_job(job_id: str, request, jobs: dict):
 
 # ============= V2 API FUNCTIONS =============
 
-# V2: Person Research Functions using Perplexity
-async def query_person_information(person_name: str, company_name: str = None, linkedin_url: str = None, website_url: str = None) -> str:
-    """Query Perplexity for comprehensive information about a person (V2)"""
-    print(f"Querying person information for {person_name}...")
-
-    # Build context for queries
-    context = f"{person_name}"
-    if company_name:
-        context += f" at {company_name}"
-    if linkedin_url:
-        context += f" (LinkedIn: {linkedin_url})"
-    if website_url:
-        context += f" (Company website: {website_url})"
-
-    # Define queries to get comprehensive person information
-    queries = [
-        f"What is {context}'s professional background, career history, and current role?",
-        f"What are {context}'s areas of expertise, skills, and specializations?",
-        f"What are {context}'s recent achievements, projects, thought leadership, and public contributions?",
-        f"What is {context}'s professional reputation, leadership style, and decision-making approach?",
-        f"What are the key responsibilities and challenges someone in {context}'s position typically faces?"
-    ]
-
-    # Run queries in thread pool to avoid blocking event loop
-    def _query():
-        model = ChatPerplexity(
-            model="sonar-pro",
-            temperature=0
-        )
-        results = []
-        for query in queries:
-            print(f"Running query: {query}")
-            response = model.invoke(query)
-            results.append(f"Query: {query}\n\nResponse: {response.content}\n\n{'='*80}\n")
-        return "\n".join(results)
-
-    try:
-        result = await asyncio.to_thread(_query)
-        print(f"Person information query completed for {person_name}")
-        return result
-    except Exception as e:
-        print(f"Error querying person information: {str(e)}")
-        raise
-
-
 # V2: Generate Persona Profile using Perplexity data + LinkedIn posts
 async def generate_persona_profile_v2(person_web_data: str, model_type: str, linkedin_url: str = None, job_profile: str = None, linkedin_posts_data: str = None) -> str:
     """Generate V2 persona profile using web research data and LinkedIn posts"""
@@ -950,27 +897,6 @@ async def generate_persona_profile_v2(person_web_data: str, model_type: str, lin
         return content
     except Exception as e:
         print(f"Error generating V2 persona profile: {str(e)}")
-        raise
-
-
-# V2: Generate LinkedIn Insights (separate from persona)
-async def generate_linkedin_insights_v2(posts_data: str, model_type: str, job_profile: str = None) -> str:
-    """Generate V2 LinkedIn insights as separate section"""
-    print("Generating V2 LinkedIn insights...")
-
-    prompt = get_linkedin_insights_v2_prompt(posts_data, job_profile)
-
-    def _generate():
-        model = get_llm_model(model_type, max_tokens=3000)
-        response = model.invoke(prompt)
-        return response.content
-
-    try:
-        content = await asyncio.to_thread(_generate)
-        print("V2 LinkedIn insights generated successfully")
-        return content
-    except Exception as e:
-        print(f"Error generating V2 LinkedIn insights: {str(e)}")
         raise
 
 
@@ -1235,237 +1161,6 @@ async def generate_objection_handling_v2_manus(
 
 
 # ============= COMPREHENSIVE MANUS GENERATION FUNCTIONS (New Unified Structure) =============
-
-async def generate_comprehensive_report_manus(
-    buyer_name: str,
-    buyer_company: str,
-    buyer_job_profile: str,
-    seller_name: str,
-    seller_company: str,
-    seller_job_profile: str,
-    model_type: str,
-    buyer_linkedin_url: str = None,
-    seller_linkedin_url: str = None,
-    buyer_linkedin_posts: str = None,
-    seller_linkedin_posts: str = None,
-    seller_brochure: str = None,
-    target_products: str = None
-) -> str:
-    """Generate comprehensive sales intelligence report using Manus AI with LLM fallback"""
-    print("[Manus] Generating comprehensive sales intelligence report...")
-
-    try:
-        # Try Manus first
-        prompt = get_manus_comprehensive_report_prompt(
-            buyer_name,
-            buyer_company,
-            buyer_job_profile,
-            seller_name,
-            seller_company,
-            seller_job_profile,
-            buyer_linkedin_url,
-            seller_linkedin_url,
-            buyer_linkedin_posts,
-            seller_linkedin_posts,
-            seller_brochure,
-            target_products
-        )
-
-        print("[Manus] Creating comprehensive report task...")
-        task_id = await create_manus_task(prompt)
-        print(f"[Manus] Comprehensive report task created with ID: {task_id}")
-
-        result = await poll_manus_task(task_id)
-        print("[Manus] Comprehensive sales intelligence report generated successfully")
-        return result
-
-    except Exception as manus_error:
-        # Fallback to LLM
-        print(f"[Manus] Comprehensive report generation failed: {str(manus_error)}, falling back to LLM...")
-
-        try:
-            print("[LLM Fallback] Generating comprehensive report using combined sections...")
-
-            # For LLM fallback, create a simplified comprehensive report
-            fallback_prompt = f"""
-You are an elite B2B sales strategist. Create a comprehensive sales intelligence report for this buyer-seller relationship.
-
-# BUYER:
-- Name: {buyer_name}
-- Company: {buyer_company}
-- Role: {buyer_job_profile}
-{f"- LinkedIn: {buyer_linkedin_url}" if buyer_linkedin_url else ""}
-
-# SELLER:
-- Name: {seller_name}
-- Company: {seller_company}
-- Role: {seller_job_profile}
-{f"- LinkedIn: {seller_linkedin_url}" if seller_linkedin_url else ""}
-
-{"# LINKEDIN POSTS:" + buyer_linkedin_posts if buyer_linkedin_posts else ""}
-{"# SELLER BROCHURE:" + seller_brochure if seller_brochure else ""}
-
-Create a comprehensive report with these chapters:
-1. Detailed Buyer Profile & Persona
-2. Seller Analysis
-3. Company Mapping & Strategic Alignment
-4. Competitive Landscape
-5. Customer Challenges & Pain Points
-6. Objection Handling Strategies
-7. Deal-Closing Strategy
-
-Use markdown formatting with clear headers (##, ###). Be detailed and actionable.
-"""
-
-            def _generate():
-                model = get_llm_model(model_type, max_tokens=8000)
-                response = model.invoke(fallback_prompt)
-                return response.content
-
-            result = await asyncio.to_thread(_generate)
-            print("[LLM Fallback] Comprehensive report generated successfully")
-            return result
-        except Exception as llm_error:
-            print(f"[LLM Fallback] Comprehensive report also failed: {str(llm_error)}")
-            raise Exception(f"Both Manus and LLM failed for comprehensive report: Manus={str(manus_error)}, LLM={str(llm_error)}")
-
-
-async def generate_buyer_snapshot_manus(
-    buyer_name: str,
-    buyer_company: str,
-    buyer_job_profile: str,
-    model_type: str,
-    buyer_linkedin_url: str = None,
-    buyer_linkedin_posts: str = None
-) -> str:
-    """Generate buyer snapshot (max 100 words) using Manus AI with LLM fallback"""
-    print("[Manus] Generating buyer snapshot...")
-
-    try:
-        # Try Manus first
-        prompt = get_manus_buyer_snapshot_prompt(
-            buyer_name,
-            buyer_company,
-            buyer_job_profile,
-            buyer_linkedin_url,
-            buyer_linkedin_posts
-        )
-
-        print("[Manus] Creating buyer snapshot task...")
-        task_id = await create_manus_task(prompt)
-        print(f"[Manus] Buyer snapshot task created with ID: {task_id}")
-
-        result = await poll_manus_task(task_id)
-        print("[Manus] Buyer snapshot generated successfully")
-        return result
-
-    except Exception as manus_error:
-        # Fallback to LLM
-        print(f"[Manus] Buyer snapshot generation failed: {str(manus_error)}, falling back to LLM...")
-
-        try:
-            print("[LLM Fallback] Generating buyer snapshot...")
-
-            fallback_prompt = f"""Create a brief buyer snapshot (MAXIMUM 100 words) for:
-
-Name: {buyer_name}
-Company: {buyer_company}
-Role: {buyer_job_profile}
-
-Include:
-1. Buyer psychology (core traits, decision-making style)
-2. Top 3 buying triggers
-3. Best approach (one sentence)
-
-Format as plain text paragraph, no markdown. Under 100 words.
-
-Example: "[Name] is a [personality] leader focused on [priority]. Top triggers: (1) [trigger], (2) [trigger], (3) [trigger]. Best approach: [recommendation]."
-"""
-
-            def _generate():
-                model = get_llm_model(model_type, max_tokens=300)
-                response = model.invoke(fallback_prompt)
-                return response.content
-
-            result = await asyncio.to_thread(_generate)
-            print("[LLM Fallback] Buyer snapshot generated successfully")
-            return result
-        except Exception as llm_error:
-            print(f"[LLM Fallback] Buyer snapshot also failed: {str(llm_error)}")
-            raise Exception(f"Both Manus and LLM failed for buyer snapshot: Manus={str(manus_error)}, LLM={str(llm_error)}")
-
-
-async def generate_keywords_manus(
-    buyer_name: str,
-    buyer_company: str,
-    buyer_job_profile: str,
-    seller_name: str,
-    seller_company: str,
-    seller_job_profile: str,
-    model_type: str,
-    buyer_linkedin_posts: str = None,
-    seller_linkedin_posts: str = None
-) -> str:
-    """Generate strategic keywords (5-6) using Manus AI with LLM fallback"""
-    print("[Manus] Generating strategic keywords...")
-
-    try:
-        # Try Manus first
-        prompt = get_manus_keywords_prompt(
-            buyer_name,
-            buyer_company,
-            buyer_job_profile,
-            seller_name,
-            seller_company,
-            seller_job_profile,
-            buyer_linkedin_posts,
-            seller_linkedin_posts
-        )
-
-        print("[Manus] Creating keywords task...")
-        task_id = await create_manus_task(prompt)
-        print(f"[Manus] Keywords task created with ID: {task_id}")
-
-        result = await poll_manus_task(task_id)
-        print("[Manus] Strategic keywords generated successfully")
-        return result
-
-    except Exception as manus_error:
-        # Fallback to LLM
-        print(f"[Manus] Keywords generation failed: {str(manus_error)}, falling back to LLM...")
-
-        try:
-            print("[LLM Fallback] Generating keywords...")
-
-            fallback_prompt = f"""Extract 5-6 strategic keywords for this sales opportunity:
-
-BUYER: {buyer_name}, {buyer_job_profile} at {buyer_company}
-SELLER: {seller_name}, {seller_job_profile} at {seller_company}
-
-Keywords should represent:
-- Key buyer pain points/priorities
-- Critical success factors
-- Strategic themes/opportunities
-- Competitive differentiators
-- Core value propositions
-
-Return ONLY keywords as comma-separated list. No explanations. Maximum 6 keywords.
-
-Example: "Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability"
-"""
-
-            def _generate():
-                model = get_llm_model(model_type, max_tokens=200)
-                response = model.invoke(fallback_prompt)
-                return response.content
-
-            result = await asyncio.to_thread(_generate)
-            print("[LLM Fallback] Keywords generated successfully")
-            return result
-        except Exception as llm_error:
-            print(f"[LLM Fallback] Keywords also failed: {str(llm_error)}")
-            raise Exception(f"Both Manus and LLM failed for keywords: Manus={str(manus_error)}, LLM={str(llm_error)}")
-
 
 async def generate_all_sections_unified_manus(
     buyer_name: str,
