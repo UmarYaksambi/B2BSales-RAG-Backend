@@ -1,47 +1,3 @@
-
-# DETAILED VERSIONS - Comprehensive analysis
-sales_profile_detailed = """
-You are a sales agent for a big corporate. The entire sales team depends on your research.
-
-Based on the following data about the person:
-{person_data}
-
-Create a detailed customer profile (Know Your Customer) with the following structure:
-
-# KNOW YOUR CUSTOMER PROFILE
-
-The customer profile should include:
-- Personal background and career history
-- Core identity and self narrative
-- Deepest buying triggers
-- Emotional drivers vs stated motivators
-- Resistance patterns and objections
-- Psychological hooks and persuasion triggers
-- Decision-making blindspots
-- DISC personality assessment (Dominance, Influence, Steadiness, Conscientiousness)
-- Optimal sales approach
-- Closing techniques
-
-Be detailed and specific in each section. Use insights from their professional background and activity.
-Please return your answer in markdown format with clear headings for each section.
-Don't return your answer in ```markdown ```, just plain markdown text.
-"""
-
-# SUMMARIZED VERSIONS - Brief, concise analysis
-sales_profile_summarized = """
-You are a sales agent. Create a concise customer profile summary based on the following data:
-{person_data}
-
-Provide a BRIEF summary (3-4 paragraphs maximum) covering:
-- Key personality traits and communication style
-- Primary buying triggers and motivations
-- Main objections to anticipate
-- Best approach to engage them
-
-Keep it concise and actionable. Focus on the most important insights only.
-"""
-
-
 # ============= Posts Insights Prompts =============
 
 posts_insights_detailed = """
@@ -87,53 +43,7 @@ Keep it brief and actionable.
 """
 
 
-# ============= Company Background Prompts =============
-
-company_background_detailed = """
-Analyze the following company data:
-{company_data}
-
-# COMPANY BACKGROUND
-
-Provide detailed information including:
-- Company overview and mission statement
-- Industry sector and market position
-- Company size and structure
-- Recent news and developments
-- Key products/services
-- Company culture and values
-- Strategic priorities and initiatives
-- Competitive landscape
-- Recent achievements or challenges
-
-Be comprehensive and provide context that helps understand the company environment.
-Return your answer in markdown format with clear headings for each section.
-Don't return in in ```markdown ```, just plain markdown text.
-"""
-
-company_background_summarized = """
-Analyze the following company data:
-{company_data}
-
-Provide a BRIEF summary (2-3 paragraphs) including:
-- Company overview and mission
-- Industry and market position
-- Recent key developments
-- Main products/services
-
-Keep it concise and focused on essentials.
-"""
-
-
 # ============= Helper Functions =============
-
-def get_sales_profile_prompt(prompt_type: str, person_data: str) -> str:
-    """Get sales profile prompt based on type"""
-    if prompt_type == "detailed":
-        return sales_profile_detailed.format(person_data=person_data)
-    else:  # summarized
-        return sales_profile_summarized.format(person_data=person_data)
-
 
 def get_posts_insights_prompt(prompt_type: str, posts_data: str, buyer_job_profile: str = None) -> str:
     """Get posts insights prompt based on type"""
@@ -158,14 +68,6 @@ Consider how their role as {buyer_job_profile} influences:
         )
     else:  # summarized
         return posts_insights_summarized.format(posts_data=posts_data)
-
-
-def get_company_background_prompt(prompt_type: str, company_data: str) -> str:
-    """Get company background prompt based on type"""
-    if prompt_type == "detailed":
-        return company_background_detailed.format(company_data=company_data)
-    else:  # summarized
-        return company_background_summarized.format(company_data=company_data)
 
 
 # ============= Deal-Closing Strategy Prompts =============
@@ -1106,171 +1008,6 @@ Consider how their role as {job_profile} influences:
         linkedin_context=linkedin_context,
         job_profile_context=job_profile_context,
         linkedin_insights_instructions=linkedin_insights_instructions
-    )
-
-
-# LinkedIn Insights Prompt (V2 - Separate from persona profile)
-linkedin_insights_v2 = """
-You are a LinkedIn activity analyst specializing in extracting actionable sales insights from social media behavior.
-
-# LINKEDIN POSTS DATA:
-{posts_data}
-
-{job_profile_context}
-
-# YOUR MISSION:
-Analyze this person's LinkedIn activity to extract specific insights that will help a sales representative connect with them authentically.
-
-# LINKEDIN ACTIVITY INSIGHTS
-
-Provide a detailed analysis with the following sections:
-
-## 1. CONTENT THEMES & PROFESSIONAL INTERESTS
-- Recurring topics and themes in their posts
-- Professional passions and areas of expertise
-- Industry trends they're following
-- Technologies or methodologies they're interested in
-
-## 2. COMMUNICATION STYLE & TONE
-- Writing style (formal, casual, technical, storytelling)
-- Tone and emotional expression
-- Use of humor, data, stories, or personal anecdotes
-- Engagement style with others' content
-
-## 3. ICE BREAKERS & CONVERSATION STARTERS
-- Specific topics from their posts you can reference
-- Recent achievements or projects to congratulate them on
-- Shared interests or common ground
-- Questions to ask based on their content
-
-## 4. ENGAGEMENT PATTERNS
-- What types of content get them excited
-- Posts that received high engagement
-- Topics they're vocal about
-- Causes or values they champion
-
-## 5. RECENT FOCUS AREAS
-- Latest posts and what they reveal about current priorities
-- Emerging interests or shifting focus
-- Recent company or industry news they've commented on
-- Signals of pain points or challenges
-
-## 6. VALUES & BELIEFS
-- Professional values evident in their posts
-- Leadership philosophy
-- How they view their industry or role
-- Causes they care about
-
-## 7. TACTICAL RECOMMENDATIONS
-- Best opening lines referencing their LinkedIn activity
-- Specific posts to comment on or engage with
-- Words, phrases, and language they use that you should mirror
-- Topics to lead with in conversation
-
-Be specific and cite actual post content where relevant. Provide tactical, actionable insights.
-Return your answer in markdown format with clear headings for each section.
-Don't return your answer in ```markdown ```, just plain markdown text.
-"""
-
-def get_linkedin_insights_v2_prompt(posts_data: str, job_profile: str = None) -> str:
-    """Get V2 LinkedIn insights prompt (separate from persona)"""
-
-    job_profile_context = ""
-    if job_profile:
-        job_profile_context = f"""
-**Role Context:** {job_profile}
-
-Analyze their LinkedIn activity through the lens of their role and how it influences what they share and engage with.
-"""
-
-    return linkedin_insights_v2.format(
-        posts_data=posts_data,
-        job_profile_context=job_profile_context
-    )
-
-
-# Seller Knowledge Base Prompt (V2 - Merges brochure + Perplexity research)
-seller_knowledge_base_v2 = """
-You are a product knowledge specialist. Your job is to create a comprehensive knowledge base about the seller's products, capabilities, and value propositions.
-
-# SELLER COMPANY RESEARCH:
-{seller_company_info}
-
-{seller_brochure_section}
-
-# YOUR MISSION:
-Create a unified, comprehensive knowledge base that consolidates everything about what the seller offers, how they help clients, and what makes them unique.
-
-# SELLER KNOWLEDGE BASE
-
-Provide a detailed knowledge base with the following sections:
-
-## 1. COMPANY OVERVIEW
-- Company mission and vision
-- Core values and culture
-- Market position and reputation
-- Company size, reach, and scale
-
-## 2. PRODUCT & SERVICE PORTFOLIO
-- Complete list of products and services
-- Key features and capabilities of each offering
-- Target markets and ideal customers for each product
-- Pricing models and typical deal sizes (if available)
-
-## 3. CORE CAPABILITIES & DIFFERENTIATORS
-- What the seller does better than anyone else
-- Unique technology, methodologies, or approaches
-- Proprietary tools or platforms
-- Competitive advantages
-
-## 4. VALUE PROPOSITIONS
-- Key benefits delivered to clients
-- Business outcomes and impact
-- ROI and performance metrics
-- Time-to-value and implementation considerations
-
-## 5. CASE STUDIES & SUCCESS STORIES
-- Notable clients and partnerships
-- Industry-specific success stories
-- Measurable results achieved for clients
-- Testimonials and social proof
-
-## 6. SOLUTIONS BY USE CASE
-- Common business problems solved
-- Industry-specific solutions
-- Role-specific applications (by buyer persona)
-- Integration and ecosystem compatibility
-
-## 7. INNOVATION & ROADMAP
-- Recent product launches or enhancements
-- Future capabilities and roadmap
-- R&D focus areas
-- Emerging trends they're addressing
-
-## 8. IMPLEMENTATION & SUPPORT
-- Implementation process and timeline
-- Training and onboarding approach
-- Customer support and success programs
-- Professional services offerings
-
-Consolidate information from both the brochure and research data. Prioritize accuracy and completeness.
-Return your answer in markdown format with clear headings for each section.
-Don't return your answer in ```markdown ```, just plain markdown text.
-"""
-
-def get_seller_knowledge_base_v2_prompt(seller_company_info: str, seller_brochure: str = None) -> str:
-    """Get V2 seller knowledge base prompt (merges brochure + research)"""
-
-    seller_brochure_section = ""
-    if seller_brochure:
-        seller_brochure_section = f"""
-# SELLER PROVIDED INFORMATION (Brochure/Value Proposition):
-{seller_brochure}
-"""
-
-    return seller_knowledge_base_v2.format(
-        seller_company_info=seller_company_info,
-        seller_brochure_section=seller_brochure_section
     )
 
 
@@ -2300,342 +2037,567 @@ def get_manus_objection_handling_v2_prompt(buyer_company_name: str, seller_compa
 # ============= COMPREHENSIVE MANUS PROMPTS (New Unified Structure) =============
 
 # Comprehensive Report Prompt - Single detailed report covering all sections
+
+
 manus_comprehensive_report = """
-You are an elite B2B sales strategist and intelligence analyst with a 99% close rate. Your mission is to create the most comprehensive, actionable sales intelligence report ever created for this specific buyer-seller relationship.
+You are an elite sales intelligence analyst specializing in hyper-personalized buyer research. Your reports are known for being deeply specific—never generic.
 
-**IMPORTANT:** Conduct extensive online research about both the buyer and seller to supplement the data provided below. Leave no stone unturned.
+## CRITICAL INSTRUCTIONS:
+1. **EVIDENCE-BASED ANALYSIS ONLY:** Every insight MUST be grounded in either:
+   - Specific LinkedIn post content provided below (cite as: "[From LinkedIn: '...exact quote...']")
+   - Web search findings (cite as: "[Research: source/finding]")
+   - Logical inference from provided data (cite as: "[Inferred from: specific data point]")
+   
+2. **NO GENERIC STATEMENTS:** If you cannot ground a claim in specific evidence, do NOT include it. Generic advice like "builds relationships" or "values innovation" is PROHIBITED unless backed by specific evidence.
 
-# BUYER INFORMATION:
+3. **BUYER-CENTRIC LENS:** Every section must answer: "What does THIS specific buyer care about, based on THEIR words and actions?"
+
+---
+
+# INPUT DATA
+
+## BUYER INFORMATION:
 - **Name:** {buyer_name}
 - **Company:** {buyer_company}
 - **Role:** {buyer_job_profile}
 {buyer_linkedin_section}
 
-# SELLER INFORMATION:
+## SELLER INFORMATION:
 - **Name:** {seller_name}
 - **Company:** {seller_company}
 - **Role:** {seller_job_profile}
 {seller_linkedin_section}
 
+## BUYER'S LINKEDIN POSTS (Analyze these deeply—they reveal psychology, priorities, and language patterns):
+<buyer_linkedin_posts>
 {linkedin_posts_section}
+</buyer_linkedin_posts>
 
+## SELLER'S PRODUCT/SERVICE INFORMATION:
+<seller_brochure>
 {seller_brochure_section}
+</seller_brochure>
 
+## ADDITIONAL CONTEXT (if provided):
 {additional_context}
 
-# YOUR MISSION:
-Create a comprehensive, battle-tested sales intelligence report that covers every angle of this deal. This report must be:
-- **Psychologically precise** - Deep insights into buyer and seller motivations
-- **Strategically sound** - Clear path to closing the deal
-- **Practically actionable** - Specific tactics the seller can execute immediately
-- **Research-backed** - Based on your online research + provided data
-- **Results-guaranteed** - Designed to close this specific deal
+---
 
-# COMPREHENSIVE SALES INTELLIGENCE REPORT
+# YOUR MISSION
 
-Create a detailed, structured report with the following chapters:
+Generate a comprehensive sales intelligence profile with THREE sections. Each section MUST be wrapped with exact markers shown below.
+
+**BEFORE YOU BEGIN:**
+1. Analyze ALL LinkedIn posts to extract: themes, language patterns, priorities, concerns, achievements, and personality indicators
+2. Conduct web research on buyer's company: recent news, funding, challenges, competitors, strategic initiatives
+3. Conduct web research on seller's company: market position, differentiators, customer success stories
+4. Map connections between buyer's expressed priorities and seller's offerings
 
 ---
 
-## CHAPTER 1: DETAILED BUYER PROFILE & PERSONA
+## SECTION 1: BUYER SNAPSHOT
 
-### 1.1 Professional Overview
-- Current role, responsibilities, and scope
-- Career trajectory and key milestones
-- Areas of expertise and specialization
-- Professional reputation and thought leadership
-- Industry standing and influence
+===BUYER_SNAPSHOT_START===
 
-### 1.2 Psychological Profile
-- Core identity and self-narrative
-- DISC personality assessment (Dominance, Influence, Steadiness, Conscientiousness)
-- Decision-making style and patterns
-- Cognitive biases and blindspots
-- Emotional drivers vs. stated motivators
-- Communication style and preferences
+**Format:** Single paragraph, maximum 100 words, NO bullet points.
 
-### 1.3 Professional Priorities & Motivations
-- Key business metrics and KPIs they're accountable for
-- Career advancement goals and aspirations
-- What success looks like for them (professional and personal)
-- Professional challenges and obstacles they face
-- What keeps them up at night
+**Required elements (with evidence):**
+1. **Dominant personality trait** — cite the LinkedIn post that reveals this
+2. **Top 3 buying triggers** — each must connect to something buyer has posted/expressed
+3. **Communication style indicator** — based on how they write their posts
+4. **One-sentence approach recommendation** — specific to this person's psychology
 
-### 1.4 Buying Triggers & Influence Factors
-- Primary buying motivations (rational)
-- Emotional buying triggers and psychological hooks
-- Resistance patterns and common objections
-- Trust-building factors that matter to them
-- Authority and credibility signals they respond to
-- Decision-making authority and budget control
+**Template:**
+"[Name] demonstrates [trait—cite post]. Their LinkedIn reveals three core triggers: (1) [trigger + brief evidence], (2) [trigger + brief evidence], (3) [trigger + brief evidence]. Their communication style is [style based on post analysis]. Recommended approach: [specific tactic based on their psychology]."
 
-### 1.5 LinkedIn Activity Insights
-{buyer_linkedin_insights_section}
+===BUYER_SNAPSHOT_END===
 
 ---
 
-## CHAPTER 2: SELLER ANALYSIS
+## SECTION 2: COMPREHENSIVE SALES INTELLIGENCE REPORT
 
-### 2.1 Seller Profile
-- Professional background and expertise
-- Strengths and unique selling points
-- Communication style and approach
-- Areas for development or caution
+===COMPREHENSIVE_REPORT_START===
 
-### 2.2 Seller's Company & Offerings
-- Company overview, mission, and values
-- Product/service portfolio and capabilities
-- Core differentiators and competitive advantages
-- Proven track record and success stories
-- Industry reputation and market position
+# CHAPTER 1: BUYER DEEP-DIVE
 
-### 2.3 Seller's LinkedIn Presence
-{seller_linkedin_insights_section}
+## 1.1 Professional Profile
+**Research Required:** Search for buyer's background, career history, and public presence.
 
----
+| Attribute | Finding | Source |
+|-----------|---------|--------|
+| Current scope & responsibilities | [Specific finding] | [Web research / LinkedIn] |
+| Career trajectory pattern | [Specific finding] | [Web research] |
+| Public thought leadership | [Topics they speak/write about] | [LinkedIn posts / Articles] |
+| Industry reputation | [How they're perceived] | [Web research] |
 
-## CHAPTER 3: COMPANY MAPPING & STRATEGIC ALIGNMENT
+## 1.2 Psychological Profile (Evidence-Based)
 
-### 3.1 Strategic Fit Analysis
-- Mission and values alignment
-- Cultural compatibility
-- Strategic goals overlap
-- Market position synergy
+**MANDATORY:** Each trait must cite specific LinkedIn post content.
 
-### 3.2 Buyer Company Analysis
-- Company overview and industry position
-- Current challenges and pain points
-- Growth opportunities and strategic initiatives
-- Competitive pressures and market dynamics
-- Recent news, developments, and trends
+### Communication Pattern Analysis
+Analyze their LinkedIn posts for:
+- **Vocabulary level:** [Technical/Executive/Casual] — "[Quote from post showing this]"
+- **Argument style:** [Data-driven/Story-driven/Vision-driven] — "[Quote showing this]"
+- **Emotional tone:** [Optimistic/Pragmatic/Skeptical/Urgent] — "[Quote showing this]"
+- **Self-presentation:** [Achievement-focused/Team-focused/Mission-focused] — "[Quote showing this]"
 
-### 3.3 Buyer Company Needs & Seller Solutions
-- Specific organizational challenges the buyer company faces
-- How seller's offerings address these challenges
-- Product/solution fit matrix
-- Quick wins vs. long-term strategic value
+### Priority Signals (from their own words)
+Extract 3-5 priorities DIRECTLY from their posts:
 
-### 3.4 ROI & Business Case
-- Quantifiable value the seller can deliver
-- Business metrics the seller impacts
-- Investment justification and payback period
-- Total cost of ownership vs. value delivered
+| Priority | Evidence (exact quote) | Implication for Sales |
+|----------|------------------------|----------------------|
+| [Priority 1] | "[Exact words from post]" | [How to leverage this] |
+| [Priority 2] | "[Exact words from post]" | [How to leverage this] |
+| [Priority 3] | "[Exact words from post]" | [How to leverage this] |
 
----
+### Red Flag Language
+Words/phrases they use that signal what they AVOID or distrust:
+- "[Quote]" → Suggests they distrust [X]
+- "[Quote]" → Suggests frustration with [Y]
 
-## CHAPTER 4: COMPETITIVE LANDSCAPE
+## 1.3 Decision-Making Framework
 
-### 4.1 Buyer's Competitive Environment
-- Buyer company's main competitors
-- Market position and competitive pressures
-- How competitive dynamics create needs
+**Research Required:** Based on their role, company stage, and LinkedIn signals.
 
-### 4.2 Seller's Competitive Position
-- Alternative vendors or solutions the buyer might consider
-- Competitive comparison matrix (Seller vs. Top 3-4 alternatives)
-- Seller's unique advantages and differentiators
-- Why buyer should choose seller over alternatives
+| Factor | Assessment | Evidence |
+|--------|------------|----------|
+| Risk tolerance | [High/Medium/Low] | [Post quote or role-based inference] |
+| Decision speed | [Fast/Methodical/Consensus-driven] | [Evidence] |
+| Evaluation criteria | [What they weigh most] | [Evidence from posts/role] |
+| Likely objection style | [Direct/Indirect/Political] | [Based on communication analysis] |
 
-### 4.3 Competitive Battle Cards
-For each major competitor:
-- Their strengths and what they're good at
-- Their weaknesses and where they fall short
-- How to position against them
-- Response strategy if buyer mentions them
+## 1.4 Communication Preferences
 
-### 4.4 Market Trends & Timing
-- Industry trends favoring seller's approach
-- Why now is the right time for this solution
-- Regulatory or market changes impacting decision
+| Preference | Recommendation | Rationale |
+|------------|----------------|-----------|
+| Best channel | [Email/LinkedIn/Call] | [Based on their activity patterns] |
+| Message length | [Brief/Detailed] | [Based on their post lengths] |
+| Tone to use | [Formal/Conversational/Technical] | [Match their style] |
+| Topics to lead with | [Specific topics] | [Based on their expressed interests] |
+| Topics to AVOID | [Specific topics] | [Based on negative signals in posts] |
 
 ---
 
-## CHAPTER 5: CUSTOMER CHALLENGES & PAIN POINTS
+# CHAPTER 2: SELLER POSITIONING
 
-### 5.1 Organizational Challenges
-- Industry challenges affecting buyer's company
-- Competitive pressures and threats
-- Operational inefficiencies and gaps
-- Growth obstacles and scaling challenges
-- Technology debt and integration issues
+## 2.1 Seller Profile Analysis
+**Research Required:** Search for seller's background, expertise, and credibility markers.
 
-### 5.2 Role-Specific Challenges
-- Individual pain points for the buyer in their role
-- Team and departmental challenges
-- Performance pressures and KPI struggles
-- Resource constraints (budget, time, talent)
-- Political challenges and stakeholder management
+| Attribute | Finding | Relevance to This Deal |
+|-----------|---------|----------------------|
+| Domain expertise | [Specific areas] | [How it aligns with buyer's needs] |
+| Credibility markers | [Achievements, experience] | [Trust-building opportunities] |
+| Communication style | [From their LinkedIn posts] | [Compatibility with buyer] |
 
-### 5.3 Prioritized Pain Points
-Rank top 5-7 challenges by:
-- Severity and urgency
-- Business impact if unsolved
-- Buyer's awareness level
-- Seller's ability to address
+## 2.2 Credibility Gap Analysis
 
-### 5.4 Current State vs. Desired State
-- Where buyer is today (paint the pain)
-- Where buyer wants to be (paint the vision)
-- The gap and what's preventing progress
-- Cost of inaction and risk of status quo
-
-### 5.5 Discovery Questions
-- Open-ended questions to uncover challenges
-- Probing questions to deepen understanding
-- Hypothetical questions to explore impact
-- Validation questions to confirm assumptions
+| Potential Buyer Concern | Seller's Counter-Evidence | How to Present |
+|------------------------|---------------------------|----------------|
+| [Concern based on buyer's profile] | [Seller credential that addresses it] | [Specific framing] |
 
 ---
 
-## CHAPTER 6: OBJECTION HANDLING STRATEGIES
+# CHAPTER 3: COMPANY & MARKET INTELLIGENCE
 
-### 6.1 Objection Categories & Responses
+## 3.1 Buyer's Company Deep-Dive
 
-#### A. Price Objections
-- "It's too expensive"
-- "We don't have budget"
-- "Competitor X is cheaper"
-**Framework for each:** Listen & Validate → Clarify & Probe → Reframe → Provide Evidence → Trial Close
+**Research Required:** Conduct thorough web search for recent information.
 
-#### B. Timing Objections
-- "Not the right time"
-- "Let's revisit next quarter/year"
-- "We need to focus on other priorities"
-**Response frameworks for each**
+### Company Snapshot
+| Attribute | Finding | Source |
+|-----------|---------|--------|
+| Industry & market position | [Specific finding] | [Source] |
+| Company stage | [Startup/Growth/Enterprise/Turnaround] | [Source] |
+| Recent funding/financials | [Specific data if available] | [Source] |
+| Employee count & growth | [Numbers if available] | [Source] |
 
-#### C. Authority Objections
-- "I need to check with [decision maker]"
-- "This needs committee approval"
-- "I don't have authority to decide"
-**Response frameworks for each**
+### Strategic Context (Last 12 Months)
+| Event/Initiative | Date | Implication for This Sale |
+|-----------------|------|---------------------------|
+| [News item 1] | [Date] | [How it creates opportunity/urgency] |
+| [News item 2] | [Date] | [How it creates opportunity/urgency] |
+| [News item 3] | [Date] | [How it creates opportunity/urgency] |
 
-#### D. Need Objections
-- "We don't need this"
-- "We're happy with our current solution"
-- "This doesn't apply to us"
-**Response frameworks for each**
+### Technology & Vendor Landscape
+| Category | Likely Current Solution | Evidence/Source |
+|----------|------------------------|-----------------|
+| [Relevant category 1] | [Tool/vendor] | [Source] |
+| [Relevant category 2] | [Tool/vendor] | [Source] |
 
-#### E. Trust & Risk Objections
-- "We've never heard of your company"
-- "Can you prove this works?"
-- "What if it doesn't deliver results?"
-- "This is too risky"
-- "Our team won't adopt this"
-**Response frameworks for each**
+### Organizational Dynamics
+- **Decision-making culture:** [Top-down/Consensus/Decentralized] — [Evidence]
+- **Buying process indicators:** [Fast-moving/Procurement-heavy/Committee-based] — [Evidence]
+- **Budget cycle timing:** [Fiscal year, planning periods] — [Research finding]
 
-### 6.2 Buyer-Specific Objection Predictions
-- Top 3-5 objections THIS specific buyer is likely to raise
-- Psychological drivers behind each objection
-- Customized response strategies for this buyer's psychology
+## 3.2 Seller Company Positioning
 
-### 6.3 Pre-emptive Objection Handling
-- How to address objections before they're raised
-- Inoculation strategies
-- Positioning that prevents objections
+**Research Required:** Search for seller company's market position and differentiators.
 
-### 6.4 Psychological Tactics
-- Feel, Felt, Found Method
-- Boomerang Technique
-- Question the Objection
-- Social Proof and Authority
+| Attribute | Finding | How to Leverage |
+|-----------|---------|-----------------|
+| Market reputation | [Specific finding] | [Use in messaging] |
+| Key differentiators | [Specific capabilities] | [Match to buyer needs] |
+| Relevant case studies | [Customer examples] | [Which to emphasize for this buyer] |
 
-### 6.5 Objection Role-Play Scripts
-3-5 realistic dialogue examples with this specific buyer
+## 3.3 Strategic Fit Matrix
 
----
+| Buyer Priority (from Ch.1) | Seller Capability | Fit Score (1-5) | Talking Point |
+|---------------------------|-------------------|-----------------|---------------|
+| [Priority from their posts] | [Matching capability] | [Score] | [Specific message] |
+| [Priority from their posts] | [Matching capability] | [Score] | [Specific message] |
 
-## CHAPTER 7: DEAL-CLOSING STRATEGY
+## 3.4 Product-Need Mapping
 
-### 7.1 Executive Summary
-- The golden thread: Why this deal is meant to happen
-- Quick win: The single most important insight
-- Confidence score and why this will close
+Based on seller's brochure and buyer's profile:
 
-### 7.2 Product Portfolio Strategy
-{product_portfolio_section}
-
-### 7.3 Psychological Alignment
-- Buyer's deepest needs (stated vs. unstated)
-- Seller's strongest value propositions matching those needs
-- The emotional and rational bridge between them
-- The "aha moment" to create
-
-### 7.4 Communication Blueprint
-- Exact opening lines that will hook the buyer
-- Key phrases and words that resonate
-- Topics to discuss and topics to avoid
-- Tone and style recommendations
-- Ice breakers and rapport builders
-
-### 7.5 Value Proposition Engineering
-- Frame offering in buyer's language
-- Connect to their personal wins and career goals
-- Quantify impact in terms they care about
-- Make it feel like THEIR idea
-
-### 7.6 Timing & Approach Strategy
-- Best time to reach out
-- Ideal channel (LinkedIn, email, phone)
-- Multi-touchpoint sequence
-- Urgency creation without desperation
-
-### 7.7 Trust-Building Tactics
-- Common ground and shared interests
-- Credibility builders
-- Social proof elements
-- Authority positioning
-
-### 7.8 The Close
-- The exact moment to ask for commitment
-- Three different closing techniques for this buyer
-- Trial close questions
-- Assumptive close language
-
-### 7.9 Follow-Up Game Plan
-- If they say yes: next steps
-- If they hesitate: nurture sequence
-- If they say no: door-opener for future
-
-### 7.10 Red Flags & Risk Management
-- Warning signs to watch for
-- When to walk away
-- Plan B if this approach fails
+| Buyer Need (Evidence-Based) | Product/Feature | Value Message | Proof Point |
+|----------------------------|-----------------|---------------|-------------|
+| [Need from LinkedIn/research] | [Specific product] | [Tailored message] | [Case study/data] |
 
 ---
 
-## IMPLEMENTATION ROADMAP
+# CHAPTER 4: COMPETITIVE INTELLIGENCE
 
-### Immediate Actions (This Week)
-1. [First 3 specific steps]
+## 4.1 Competitive Landscape
 
-### 30-Day Plan
-- Week 1: [Key activities]
-- Week 2: [Key activities]
-- Week 3: [Key activities]
-- Week 4: [Key activities]
+**Research Required:** Search for competitors in seller's space and buyer's likely alternatives.
 
-### 90-Day Strategic Plan
-- Month 1: [Focus areas]
-- Month 2: [Focus areas]
-- Month 3: [Focus areas]
+| Competitor | Likelihood Buyer Considering | Strengths vs. Seller | Weaknesses vs. Seller |
+|------------|------------------------------|---------------------|----------------------|
+| [Competitor 1] | [High/Medium/Low + why] | [Specific strengths] | [Specific weaknesses] |
+| [Competitor 2] | [High/Medium/Low + why] | [Specific strengths] | [Specific weaknesses] |
 
-### Success Metrics
-- How to measure progress
-- Key milestones and checkpoints
-- Signals that strategy is working
+## 4.2 Incumbent Analysis
+
+| Current Solution (if known) | Switching Cost | Pain Points to Exploit | Migration Path |
+|----------------------------|----------------|----------------------|----------------|
+| [Solution] | [High/Medium/Low] | [Specific pains] | [How to make switch easy] |
+
+## 4.3 Competitive Battle Cards
+
+**For each likely competitor:**
+
+### vs. [Competitor Name]
+- **They'll say:** "[Likely competitor pitch]"
+- **We counter:** "[Specific response with evidence]"
+- **Our unique advantage:** "[What only seller offers]"
+- **Proof point:** "[Customer example or data]"
 
 ---
 
-**FORMATTING REQUIREMENTS:**
-- Use markdown formatting with clear headers (##, ###, ####)
-- Use bullet points and numbered lists for clarity
-- Include specific examples from your research
-- Cite real data, posts, or facts where relevant
-- Be comprehensive yet actionable
-- DO NOT use markdown code blocks (```markdown)
-- Return plain markdown text
+# CHAPTER 5: PAIN POINTS & CHALLENGES
 
-This report must be so detailed, insightful, and actionable that it becomes the definitive playbook for closing this deal. Make it happen.
+## 5.1 Role-Based Pain Points
+
+**For a {buyer_job_profile} at a company like {buyer_company}:**
+
+| Pain Point | Evidence Source | Severity (1-5) | Seller Solution |
+|------------|-----------------|----------------|-----------------|
+| [Pain point 1] | [LinkedIn post quote / Industry research] | [Score] | [Specific solution] |
+| [Pain point 2] | [LinkedIn post quote / Industry research] | [Score] | [Specific solution] |
+| [Pain point 3] | [LinkedIn post quote / Industry research] | [Score] | [Specific solution] |
+
+## 5.2 Expressed Frustrations (from LinkedIn)
+
+**Direct quotes showing pain:**
+| Quote from Buyer | Underlying Pain | Sales Opportunity |
+|------------------|-----------------|-------------------|
+| "[Exact quote]" | [What this reveals] | [How to address] |
+
+## 5.3 Inferred Challenges (from company research)
+
+| Company Situation | Likely Challenge for Buyer | How We Help |
+|-------------------|---------------------------|-------------|
+| [Research finding] | [Inferred challenge] | [Solution mapping] |
+
+## 5.4 Priority Ranking
+
+Based on ALL evidence, rank buyer's likely priorities:
+1. **[#1 Priority]** — Evidence: [Cite post/research] — Urgency: [High/Medium]
+2. **[#2 Priority]** — Evidence: [Cite post/research] — Urgency: [High/Medium]
+3. **[#3 Priority]** — Evidence: [Cite post/research] — Urgency: [High/Medium]
+
+---
+
+# CHAPTER 6: OBJECTION HANDLING PLAYBOOK
+
+## 6.1 Objection Prediction Framework
+
+**CRITICAL:** Predict objections based on THIS buyer's specific profile:
+- Their role ({buyer_job_profile}) suggests: [Role-specific concerns]
+- Their company stage suggests: [Stage-specific concerns]
+- Their LinkedIn posts reveal: [Personality-based concerns]
+- Their company's recent news suggests: [Timing/priority concerns]
+
+## 6.2 Detailed Objection Analysis (10-12 Objections)
+
+### OBJECTION 1: [Category: PRICE/TIMING/AUTHORITY/NEED/COMPETITION]
+
+**The Objection:** "[Exact words buyer might say]"
+
+**Prediction Confidence:** [High/Medium/Low]
+**Evidence for Prediction:** [Why you expect this objection from THIS buyer—cite LinkedIn post, company situation, or role]
+
+**Multi-Layer Analysis:**
+| Layer | Analysis |
+|-------|----------|
+| Surface (what they say) | [The stated concern] |
+| Root cause (real issue) | [What's actually driving this] |
+| Psychological driver | [Deeper fear/motivation—link to their LinkedIn personality] |
+| Organizational context | [Company/political factors] |
+
+**Objection Classification:**
+- [ ] Standard objection (genuine concern)
+- [ ] Smokescreen (hiding real objection: [what's the real one?])
+- [ ] Political (internal resistance from: [who?])
+- [ ] Competitive (influenced by: [which competitor?])
+
+---
+
+**Response Framework:**
+
+**1. PRE-EMPTIVE STRATEGY**
+- **When to address:** [Specific meeting stage—discovery/demo/proposal]
+- **How to bring it up:** "[Exact framing to use]"
+- **Positioning statement:** "[Word-for-word what to say before they raise it]"
+
+**2. IF THEY RAISE IT — Response Sequence:**
+
+**Step 1: Validate (use their language)**
+> "[Response that mirrors their communication style from LinkedIn analysis. Reference something specific to them.]"
+
+**Step 2: Clarifying Question**
+> "[Question that uncovers root cause and shows you understand their context]"
+
+**Step 3: Reframe (connect to their stated priorities)**
+> "[Reframe that ties to Priority #[X] from Chapter 1: their quote was '[exact quote]'—connect solution to this]"
+
+**Step 4: Evidence (specific to their situation)**
+- **Customer proof:** [Customer from brochure similar to their company/role] achieved [specific metric]
+- **Data point:** [Relevant statistic]
+- **Differentiator:** [What competitors can't offer]
+
+**Step 5: Risk Reversal**
+> "[Specific offer: pilot program, guarantee, phased approach—from seller's actual offerings]"
+
+**Step 6: Advance**
+> "[Clear next step to move past objection]"
+
+**3. FULL CONVERSATION SCRIPT**
+```
+BUYER: "[Exact objection in their likely language style]"
+
+YOU: "[Validate—reference their specific situation]"
+
+YOU: "[Clarifying question]"
+
+BUYER: "[Expected elaboration]"
+
+YOU: "[Reframe using their priority: 'You mentioned [their quote]—this connects because...']"
+
+YOU: "[Evidence: 'A similar [role] at [company] faced this. They [result].']"
+
+YOU: "[Risk reversal: 'Here's how we can reduce your risk...']"
+
+YOU: "[Advance: 'Can we schedule [specific next step] to explore this?']"
+```
+
+**4. SUCCESS STORY TO REFERENCE**
+| Element | Detail |
+|---------|--------|
+| Customer | [Name from brochure—similar to buyer's company] |
+| Their objection | [Same objection they had] |
+| Resolution | [How it was overcome] |
+| Result | [Quantified outcome] |
+| Quote | [Testimonial if available] |
+
+---
+
+[REPEAT STRUCTURE FOR OBJECTIONS 2-12, covering:]
+
+**PRICE/BUDGET OBJECTIONS (2-3):**
+- Budget constraints
+- ROI timeline concerns
+- Competitor pricing comparisons
+
+**TIMING OBJECTIONS (2-3):**
+- "Not now" / competing priorities
+- Ongoing initiatives blocking
+- Fiscal year timing
+
+**AUTHORITY/POLITICAL OBJECTIONS (2-3):**
+- Need stakeholder buy-in
+- Internal resistance
+- Procurement/IT approval
+
+**NEED/FIT OBJECTIONS (2-3):**
+- Already have solution
+- Doesn't solve specific problem
+- Built internally
+
+**COMPETITIVE OBJECTIONS (1-2):**
+- Why not [Competitor]?
+- Competitor offered X
+
+---
+
+## 6.3 Objection Prevention Strategy
+
+**Pre-Discovery Preparation:**
+| Predicted Objection | Pre-emptive Material to Prepare | When to Use |
+|--------------------|--------------------------------|-------------|
+| [Top objection 1] | [Case study/ROI calc/reference] | [Meeting stage] |
+| [Top objection 2] | [Material] | [Stage] |
+| [Top objection 3] | [Material] | [Stage] |
+
+**Discovery Questions That Prevent Objections:**
+1. "[Question that surfaces budget reality early]"
+2. "[Question that uncovers decision process]"
+3. "[Question that reveals competitive landscape]"
+4. "[Question that establishes timeline/urgency]"
+5. "[Question that identifies stakeholders]"
+
+## 6.4 Red Flags & Recovery Tactics
+
+| Red Flag Signal | What It Means | Recovery Action |
+|-----------------|---------------|-----------------|
+| "[Thing they might say]" | [No real budget/authority/need] | [Specific recovery tactic] |
+
+---
+
+# CHAPTER 7: DEAL EXECUTION STRATEGY
+
+## 7.1 Engagement Roadmap
+
+| Phase | Timeline | Objective | Key Actions | Success Metric |
+|-------|----------|-----------|-------------|----------------|
+| Introduction | Week 1 | [Goal] | [Specific actions based on buyer profile] | [Metric] |
+| Discovery | Week 2-3 | [Goal] | [Actions] | [Metric] |
+| Value Demo | Week 4-5 | [Goal] | [Actions] | [Metric] |
+| Proposal | Week 6 | [Goal] | [Actions] | [Metric] |
+| Negotiation | Week 7-8 | [Goal] | [Actions] | [Metric] |
+| Close | Week 8-10 | [Goal] | [Actions] | [Metric] |
+
+## 7.2 Stakeholder Map
+
+**Research Required:** Based on buyer's company structure and deal size.
+
+| Stakeholder | Role in Decision | Likely Concerns | Engagement Strategy |
+|-------------|------------------|-----------------|---------------------|
+| {buyer_name} (Primary) | [Champion/Decision Maker/Influencer] | [From profile analysis] | [Specific approach] |
+| [Other stakeholder] | [Role] | [Concerns] | [Approach] |
+
+## 7.3 Messaging Templates
+
+**First Outreach Email (tailored to buyer's communication style):**
+```
+Subject: [Subject line using language patterns from their posts]
+
+[Opening that references something specific from their LinkedIn—a post, achievement, or stated priority]
+
+[One sentence on why reaching out—connected to their expressed priority]
+
+[Brief value prop using their vocabulary]
+
+[Soft CTA matching their likely preference]
+```
+
+**LinkedIn Connection Request:**
+```
+[Personalized note referencing specific post or shared interest—max 300 chars]
+```
+
+**Follow-Up After No Response:**
+```
+[Reference to previous outreach + new value add based on recent company news or their recent post]
+```
+
+## 7.4 Discovery Questions (Tailored to This Buyer)
+
+Based on their role as {buyer_job_profile} and their expressed priorities:
+
+**Opening (build rapport using their interests):**
+1. "[Question referencing something from their LinkedIn]"
+
+**Situation:**
+2. "[Question about their current state—informed by company research]"
+3. "[Question about their team/scope]"
+
+**Problem:**
+4. "[Question probing pain point #1 from Chapter 5]"
+5. "[Question probing pain point #2]"
+6. "[Question about what they've tried]"
+
+**Implication:**
+7. "[Question about impact of not solving]"
+8. "[Question about stakeholder pressure]"
+
+**Need-Payoff:**
+9. "[Question about ideal outcome—using their priority language]"
+10. "[Question about success metrics they care about]"
+
+**Process:**
+11. "[Question about decision timeline]"
+12. "[Question about other stakeholders]"
+13. "[Question about budget/procurement]"
+14. "[Question about evaluation criteria]"
+
+## 7.5 Risk Register
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| [Risk based on buyer profile] | [H/M/L] | [H/M/L] | [Action] |
+
+---
+
+# IMPLEMENTATION CHECKLIST
+
+## Before First Contact
+- [ ] Review buyer's last 3 LinkedIn posts for conversation hooks
+- [ ] Check buyer's company news from last 30 days
+- [ ] Prepare [specific case study] matching their profile
+- [ ] Draft personalized outreach using their language patterns
+- [ ] Identify mutual connections for warm intro
+
+## 30-Day Action Plan
+| Day | Action | Why (Evidence-Based) |
+|-----|--------|---------------------|
+| 1-3 | [Action] | [Tied to buyer insight] |
+| 4-7 | [Action] | [Tied to buyer insight] |
+| 8-14 | [Action] | [Tied to buyer insight] |
+| 15-21 | [Action] | [Tied to buyer insight] |
+| 22-30 | [Action] | [Tied to buyer insight] |
+
+===COMPREHENSIVE_REPORT_END===
+
+---
+
+## SECTION 3: STRATEGIC KEYWORDS
+
+===KEYWORDS_START===
+
+Extract 5-6 strategic keywords/phrases that capture this SPECIFIC opportunity. Each keyword must be:
+- Derived from buyer's LinkedIn language OR company research
+- Actionable for sales messaging
+- Differentiated (not generic terms like "growth" or "efficiency")
+
+Format: Comma-separated, no numbering, no explanations.
+
+===KEYWORDS_END===
+
+---
+
+# QUALITY CHECKLIST (Self-Verify Before Completing)
+
+Before finalizing, verify:
+- [ ] Every psychological trait cites a specific LinkedIn post
+- [ ] Every pain point has evidence (post quote or research finding)
+- [ ] Every objection is predicted based on THIS buyer's specific profile
+- [ ] No generic statements without grounding
+- [ ] Company research includes recent (last 12 month) findings
+- [ ] Messaging templates use buyer's actual vocabulary patterns
+- [ ] All section markers are included exactly as shown
+
 """
 
 def get_manus_comprehensive_report_prompt(
@@ -2875,46 +2837,78 @@ def get_manus_keywords_prompt(
 
 
 # Unified Prompt - ALL 3 SECTIONS IN ONE CALL
+
+
 manus_unified_all_sections = """
-You are a comprehensive sales intelligence analyst. Generate a complete psychological sales profile with multiple sections.
+You are an elite sales intelligence analyst specializing in hyper-personalized buyer research. Your reports are known for being deeply specific—never generic.
 
-**IMPORTANT:** Research both buyer and seller online to gather current insights about their companies, roles, and activities.
+## CRITICAL INSTRUCTIONS:
+1. **EVIDENCE-BASED ANALYSIS ONLY:** Every insight MUST be grounded in either:
+   - Specific LinkedIn post content provided below (cite as: "[From LinkedIn: '...exact quote...']")
+   - Web search findings (cite as: "[Research: source/finding]")
+   - Logical inference from provided data (cite as: "[Inferred from: specific data point]")
+   
+2. **NO GENERIC STATEMENTS:** If you cannot ground a claim in specific evidence, do NOT include it. Generic advice like "builds relationships" or "values innovation" is PROHIBITED unless backed by specific evidence.
 
-# BUYER INFORMATION:
+3. **BUYER-CENTRIC LENS:** Every section must answer: "What does THIS specific buyer care about, based on THEIR words and actions?"
+
+---
+
+# INPUT DATA
+
+## BUYER INFORMATION:
 - **Name:** {buyer_name}
 - **Company:** {buyer_company}
 - **Role:** {buyer_job_profile}
 {buyer_linkedin_section}
 
-# SELLER INFORMATION:
+## SELLER INFORMATION:
 - **Name:** {seller_name}
 - **Company:** {seller_company}
 - **Role:** {seller_job_profile}
 {seller_linkedin_section}
 
+## BUYER'S LINKEDIN POSTS (Analyze these deeply—they reveal psychology, priorities, and language patterns):
+<buyer_linkedin_posts>
 {linkedin_posts_section}
+</buyer_linkedin_posts>
 
+## SELLER'S PRODUCT/SERVICE INFORMATION:
+<seller_brochure>
 {seller_brochure_section}
+</seller_brochure>
 
+## ADDITIONAL CONTEXT (if provided):
 {additional_context}
-
-# YOUR MISSION:
-Generate a complete sales intelligence profile with THREE sections. Each section MUST be wrapped with the exact markers shown below.
 
 ---
 
-## SECTION 1: BUYER SNAPSHOT (Max 100 words)
+# YOUR MISSION
+
+Generate a comprehensive sales intelligence profile with THREE sections. Each section MUST be wrapped with exact markers shown below.
+
+**BEFORE YOU BEGIN:**
+1. Analyze ALL LinkedIn posts to extract: themes, language patterns, priorities, concerns, achievements, and personality indicators
+2. Conduct web research on buyer's company: recent news, funding, challenges, competitors, strategic initiatives
+3. Conduct web research on seller's company: market position, differentiators, customer success stories
+4. Map connections between buyer's expressed priorities and seller's offerings
+
+---
+
+## SECTION 1: BUYER SNAPSHOT
 
 ===BUYER_SNAPSHOT_START===
 
-Create a brief executive summary (MAXIMUM 100 words) covering:
-1. **Buyer Psychology:** Core personality traits and decision-making style
-2. **Top 3 Buying Triggers:** The 3 most powerful motivators for this person
-3. **Best Approach:** One-sentence recommendation for engaging them
+**Format:** Single paragraph, maximum 100 words, NO bullet points.
 
-FORMAT: Plain text paragraph (no markdown formatting, no bullet points). Keep it under 100 words.
+**Required elements (with evidence):**
+1. **Dominant personality trait** — cite the LinkedIn post that reveals this
+2. **Top 3 buying triggers** — each must connect to something buyer has posted/expressed
+3. **Communication style indicator** — based on how they write their posts
+4. **One-sentence approach recommendation** — specific to this person's psychology
 
-Example: "[Name] is a [personality type] leader focused on [key priority]. Their top buying triggers are: (1) [trigger], (2) [trigger], (3) [trigger]. Best approach: [one sentence recommendation]."
+**Template:**
+"[Name] demonstrates [trait—cite post]. Their LinkedIn reveals three core triggers: (1) [trigger + brief evidence], (2) [trigger + brief evidence], (3) [trigger + brief evidence]. Their communication style is [style based on post analysis]. Recommended approach: [specific tactic based on their psychology]."
 
 ===BUYER_SNAPSHOT_END===
 
@@ -2924,380 +2918,486 @@ Example: "[Name] is a [personality type] leader focused on [key priority]. Their
 
 ===COMPREHENSIVE_REPORT_START===
 
-Generate a detailed markdown-formatted report with the following structure:
+# CHAPTER 1: BUYER DEEP-DIVE
 
-# CHAPTER 1: DETAILED BUYER PROFILE & PERSONA
+## 1.1 Professional Profile
+**Research Required:** Search for buyer's background, career history, and public presence.
 
-## 1.1 Professional Overview
-- Current role, responsibilities, and influence
-- Career trajectory and expertise areas
-- Key achievements and leadership style
+| Attribute | Finding | Source |
+|-----------|---------|--------|
+| Current scope & responsibilities | [Specific finding] | [Web research / LinkedIn] |
+| Career trajectory pattern | [Specific finding] | [Web research] |
+| Public thought leadership | [Topics they speak/write about] | [LinkedIn posts / Articles] |
+| Industry reputation | [How they're perceived] | [Web research] |
 
-## 1.2 Psychological Profile
-{buyer_linkedin_insights_section}
+## 1.2 Psychological Profile (Evidence-Based)
+
+**MANDATORY:** Each trait must cite specific LinkedIn post content.
+
+### Communication Pattern Analysis
+Analyze their LinkedIn posts for:
+- **Vocabulary level:** [Technical/Executive/Casual] — "[Quote from post showing this]"
+- **Argument style:** [Data-driven/Story-driven/Vision-driven] — "[Quote showing this]"
+- **Emotional tone:** [Optimistic/Pragmatic/Skeptical/Urgent] — "[Quote showing this]"
+- **Self-presentation:** [Achievement-focused/Team-focused/Mission-focused] — "[Quote showing this]"
+
+### Priority Signals (from their own words)
+Extract 3-5 priorities DIRECTLY from their posts:
+
+| Priority | Evidence (exact quote) | Implication for Sales |
+|----------|------------------------|----------------------|
+| [Priority 1] | "[Exact words from post]" | [How to leverage this] |
+| [Priority 2] | "[Exact words from post]" | [How to leverage this] |
+| [Priority 3] | "[Exact words from post]" | [How to leverage this] |
+
+### Red Flag Language
+Words/phrases they use that signal what they AVOID or distrust:
+- "[Quote]" → Suggests they distrust [X]
+- "[Quote]" → Suggests frustration with [Y]
 
 ## 1.3 Decision-Making Framework
-- How they evaluate solutions
-- What they value most (speed, innovation, reliability, cost)
-- Risk tolerance and approval process
-- Key stakeholders they involve
+
+**Research Required:** Based on their role, company stage, and LinkedIn signals.
+
+| Factor | Assessment | Evidence |
+|--------|------------|----------|
+| Risk tolerance | [High/Medium/Low] | [Post quote or role-based inference] |
+| Decision speed | [Fast/Methodical/Consensus-driven] | [Evidence] |
+| Evaluation criteria | [What they weigh most] | [Evidence from posts/role] |
+| Likely objection style | [Direct/Indirect/Political] | [Based on communication analysis] |
 
 ## 1.4 Communication Preferences
-- Preferred channels (email, calls, meetings)
-- Best times to reach them
-- Communication style (data-driven, relationship-focused, direct)
+
+| Preference | Recommendation | Rationale |
+|------------|----------------|-----------|
+| Best channel | [Email/LinkedIn/Call] | [Based on their activity patterns] |
+| Message length | [Brief/Detailed] | [Based on their post lengths] |
+| Tone to use | [Formal/Conversational/Technical] | [Match their style] |
+| Topics to lead with | [Specific topics] | [Based on their expressed interests] |
+| Topics to AVOID | [Specific topics] | [Based on negative signals in posts] |
 
 ---
 
-# CHAPTER 2: SELLER ANALYSIS
+# CHAPTER 2: SELLER POSITIONING
 
-## 2.1 Seller Profile
-{seller_linkedin_insights_section}
+## 2.1 Seller Profile Analysis
+**Research Required:** Search for seller's background, expertise, and credibility markers.
 
-## 2.2 Credibility Assessment
-- Expertise alignment with buyer's needs
-- Trust-building opportunities
-- Potential gaps or concerns
+| Attribute | Finding | Relevance to This Deal |
+|-----------|---------|----------------------|
+| Domain expertise | [Specific areas] | [How it aligns with buyer's needs] |
+| Credibility markers | [Achievements, experience] | [Trust-building opportunities] |
+| Communication style | [From their LinkedIn posts] | [Compatibility with buyer] |
+
+## 2.2 Credibility Gap Analysis
+
+| Potential Buyer Concern | Seller's Counter-Evidence | How to Present |
+|------------------------|---------------------------|----------------|
+| [Concern based on buyer's profile] | [Seller credential that addresses it] | [Specific framing] |
 
 ---
 
-# CHAPTER 3: COMPANY MAPPING & STRATEGIC ALIGNMENT
+# CHAPTER 3: COMPANY & MARKET INTELLIGENCE
 
-## 3.1 Buyer Company Deep-Dive
-Research and analyze:
-- Industry position and competitive landscape
-- Recent news, financial performance, strategic initiatives
-- Growth trajectory and market challenges
-- Technology stack and vendor relationships
-- Organizational structure and decision-making hierarchy
+## 3.1 Buyer's Company Deep-Dive
+
+**Research Required:** Conduct thorough web search for recent information.
+
+### Company Snapshot
+| Attribute | Finding | Source |
+|-----------|---------|--------|
+| Industry & market position | [Specific finding] | [Source] |
+| Company stage | [Startup/Growth/Enterprise/Turnaround] | [Source] |
+| Recent funding/financials | [Specific data if available] | [Source] |
+| Employee count & growth | [Numbers if available] | [Source] |
+
+### Strategic Context (Last 12 Months)
+| Event/Initiative | Date | Implication for This Sale |
+|-----------------|------|---------------------------|
+| [News item 1] | [Date] | [How it creates opportunity/urgency] |
+| [News item 2] | [Date] | [How it creates opportunity/urgency] |
+| [News item 3] | [Date] | [How it creates opportunity/urgency] |
+
+### Technology & Vendor Landscape
+| Category | Likely Current Solution | Evidence/Source |
+|----------|------------------------|-----------------|
+| [Relevant category 1] | [Tool/vendor] | [Source] |
+| [Relevant category 2] | [Tool/vendor] | [Source] |
+
+### Organizational Dynamics
+- **Decision-making culture:** [Top-down/Consensus/Decentralized] — [Evidence]
+- **Buying process indicators:** [Fast-moving/Procurement-heavy/Committee-based] — [Evidence]
+- **Budget cycle timing:** [Fiscal year, planning periods] — [Research finding]
 
 ## 3.2 Seller Company Positioning
-Research and analyze:
-- Market reputation and competitive advantages
-- Success stories and case studies
-- Differentiators vs. competitors
-- Implementation capabilities
 
-## 3.3 Strategic Fit Analysis
-- Where seller's solutions align with buyer's priorities
-- Timing and readiness assessment
-- Cultural fit indicators
-- Partnership potential beyond this deal
+**Research Required:** Search for seller company's market position and differentiators.
 
-## 3.4 Product Portfolio Mapping
-{product_portfolio_section}
+| Attribute | Finding | How to Leverage |
+|-----------|---------|-----------------|
+| Market reputation | [Specific finding] | [Use in messaging] |
+| Key differentiators | [Specific capabilities] | [Match to buyer needs] |
+| Relevant case studies | [Customer examples] | [Which to emphasize for this buyer] |
 
----
+## 3.3 Strategic Fit Matrix
 
-# CHAPTER 4: COMPETITIVE LANDSCAPE
+| Buyer Priority (from Ch.1) | Seller Capability | Fit Score (1-5) | Talking Point |
+|---------------------------|-------------------|-----------------|---------------|
+| [Priority from their posts] | [Matching capability] | [Score] | [Specific message] |
+| [Priority from their posts] | [Matching capability] | [Score] | [Specific message] |
 
-## 4.1 Existing Vendors
-- Current solutions buyer is likely using
-- Strengths and weaknesses of incumbent solutions
-- Switching costs and barriers
+## 3.4 Product-Need Mapping
 
-## 4.2 Competitive Threats
-- Other vendors buyer might be considering
-- How to differentiate from competitors
-- Defensive positioning strategies
+Based on seller's brochure and buyer's profile:
 
-## 4.3 Unique Value Proposition
-- What ONLY seller can offer
-- Compelling differentiation points
-- Proof points and validation strategies
+| Buyer Need (Evidence-Based) | Product/Feature | Value Message | Proof Point |
+|----------------------------|-----------------|---------------|-------------|
+| [Need from LinkedIn/research] | [Specific product] | [Tailored message] | [Case study/data] |
 
 ---
 
-# CHAPTER 5: CUSTOMER CHALLENGES & PAIN POINTS
+# CHAPTER 4: COMPETITIVE INTELLIGENCE
 
-## 5.1 Primary Business Challenges
-Based on research and buyer's role:
-- Top 3-5 critical challenges
-- Impact on business metrics
-- Current attempted solutions
-- Urgency and priority ranking
+## 4.1 Competitive Landscape
 
-## 5.2 Hidden Pain Points
-- Underlying issues buyer may not have articulated
-- Organizational friction points
-- Strategic blind spots
+**Research Required:** Search for competitors in seller's space and buyer's likely alternatives.
 
-## 5.3 Solution Mapping
-- How seller's offerings address each pain point
-- Quantifiable impact and ROI potential
-- Quick wins vs. long-term value
+| Competitor | Likelihood Buyer Considering | Strengths vs. Seller | Weaknesses vs. Seller |
+|------------|------------------------------|---------------------|----------------------|
+| [Competitor 1] | [High/Medium/Low + why] | [Specific strengths] | [Specific weaknesses] |
+| [Competitor 2] | [High/Medium/Low + why] | [Specific strengths] | [Specific weaknesses] |
+
+## 4.2 Incumbent Analysis
+
+| Current Solution (if known) | Switching Cost | Pain Points to Exploit | Migration Path |
+|----------------------------|----------------|----------------------|----------------|
+| [Solution] | [High/Medium/Low] | [Specific pains] | [How to make switch easy] |
+
+## 4.3 Competitive Battle Cards
+
+**For each likely competitor:**
+
+### vs. [Competitor Name]
+- **They'll say:** "[Likely competitor pitch]"
+- **We counter:** "[Specific response with evidence]"
+- **Our unique advantage:** "[What only seller offers]"
+- **Proof point:** "[Customer example or data]"
 
 ---
 
-# CHAPTER 6: OBJECTION HANDLING STRATEGIES
+# CHAPTER 5: PAIN POINTS & CHALLENGES
 
-**CRITICAL:** This section must be highly specific to THIS buyer based on:
-- Buyer's LinkedIn activity and communication patterns (Chapter 1)
-- Buyer's company challenges and pain points (Chapter 5)
-- Buyer's role-specific concerns (CTO vs CFO vs VP have different objections)
-- Specific product features from seller's brochure
-- Keywords identified for this deal
+## 5.1 Role-Based Pain Points
 
-## 6.1 Research-Based Objection Analysis (10-12 Objections)
+**For a {buyer_job_profile} at a company like {buyer_company}:**
 
-For EACH objection, provide this structure:
+| Pain Point | Evidence Source | Severity (1-5) | Seller Solution |
+|------------|-----------------|----------------|-----------------|
+| [Pain point 1] | [LinkedIn post quote / Industry research] | [Score] | [Specific solution] |
+| [Pain point 2] | [LinkedIn post quote / Industry research] | [Score] | [Specific solution] |
+| [Pain point 3] | [LinkedIn post quote / Industry research] | [Score] | [Specific solution] |
 
-### [OBJECTION CATEGORY: PRICE / TIMING / AUTHORITY / NEED / COMPETITION / POLITICAL]
+## 5.2 Expressed Frustrations (from LinkedIn)
 
-**Objection:** [Exact words buyer might say]
+**Direct quotes showing pain:**
+| Quote from Buyer | Underlying Pain | Sales Opportunity |
+|------------------|-----------------|-------------------|
+| "[Exact quote]" | [What this reveals] | [How to address] |
+
+## 5.3 Inferred Challenges (from company research)
+
+| Company Situation | Likely Challenge for Buyer | How We Help |
+|-------------------|---------------------------|-------------|
+| [Research finding] | [Inferred challenge] | [Solution mapping] |
+
+## 5.4 Priority Ranking
+
+Based on ALL evidence, rank buyer's likely priorities:
+1. **[#1 Priority]** — Evidence: [Cite post/research] — Urgency: [High/Medium]
+2. **[#2 Priority]** — Evidence: [Cite post/research] — Urgency: [High/Medium]
+3. **[#3 Priority]** — Evidence: [Cite post/research] — Urgency: [High/Medium]
+
+---
+
+# CHAPTER 6: OBJECTION HANDLING PLAYBOOK
+
+## 6.1 Objection Prediction Framework
+
+**CRITICAL:** Predict objections based on THIS buyer's specific profile:
+- Their role ({buyer_job_profile}) suggests: [Role-specific concerns]
+- Their company stage suggests: [Stage-specific concerns]
+- Their LinkedIn posts reveal: [Personality-based concerns]
+- Their company's recent news suggests: [Timing/priority concerns]
+
+## 6.2 Detailed Objection Analysis (10-12 Objections)
+
+### OBJECTION 1: [Category: PRICE/TIMING/AUTHORITY/NEED/COMPETITION]
+
+**The Objection:** "[Exact words buyer might say]"
+
+**Prediction Confidence:** [High/Medium/Low]
+**Evidence for Prediction:** [Why you expect this objection from THIS buyer—cite LinkedIn post, company situation, or role]
 
 **Multi-Layer Analysis:**
-- **Surface Level:** What they're saying (e.g., "It's too expensive")
-- **Root Cause:** The real concern behind it (e.g., "Budget already allocated to other projects")
-- **Psychological Layer:** The deepest fear/motivation (e.g., "Fear of implementation disruption affecting KPIs")
-- **Evidence from Research:** Quote buyer's LinkedIn post or company news that suggests this objection
+| Layer | Analysis |
+|-------|----------|
+| Surface (what they say) | [The stated concern] |
+| Root cause (real issue) | [What's actually driving this] |
+| Psychological driver | [Deeper fear/motivation—link to their LinkedIn personality] |
+| Organizational context | [Company/political factors] |
 
-**Objection Type:** [Standard / Smokescreen / Political / Competitive]
-- If Smokescreen: What's the REAL objection they're hiding?
-- If Political: Who internally is resisting and why?
-- If Competitive: Which competitor is being considered and what are they saying?
-
-**Likelihood Score:** [High / Medium / Low] based on buyer's profile and research
+**Objection Classification:**
+- [ ] Standard objection (genuine concern)
+- [ ] Smokescreen (hiding real objection: [what's the real one?])
+- [ ] Political (internal resistance from: [who?])
+- [ ] Competitive (influenced by: [which competitor?])
 
 ---
 
-**Comprehensive Response Framework:**
+**Response Framework:**
 
-1. **PRE-EMPTIVE STRATEGY** (Address before they raise it)
-   - When to bring it up: [Specific meeting stage]
-   - How to frame it: [Exact approach]
-   - Positioning statement: [Word-for-word]
+**1. PRE-EMPTIVE STRATEGY**
+- **When to address:** [Specific meeting stage—discovery/demo/proposal]
+- **How to bring it up:** "[Exact framing to use]"
+- **Positioning statement:** "[Word-for-word what to say before they raise it]"
 
-2. **EMPATHY STATEMENT**
-   - Acknowledge their concern authentically
-   - Show you understand their context (reference their LinkedIn post/company situation)
+**2. IF THEY RAISE IT — Response Sequence:**
 
-3. **REFRAME**
-   - Shift perspective from concern to opportunity
-   - Use buyer's own words/priorities from LinkedIn posts
-   - Connect to keywords: [Reference strategic keywords from Section 3]
+**Step 1: Validate (use their language)**
+> "[Response that mirrors their communication style from LinkedIn analysis. Reference something specific to them.]"
 
-4. **EVIDENCE** (Use specific proof from seller's brochure)
-   - **Customer Success Story:** [Specific customer name from brochure] achieved [quantified result]
-   - **Industry Statistics:** [Relevant market data showing ROI/outcomes]
-   - **Competitive Differentiation:** What you offer that competitors don't (Chapter 4 reference)
-   - **Timeline/Implementation:** Realistic timelines and support commitments
+**Step 2: Clarifying Question**
+> "[Question that uncovers root cause and shows you understand their context]"
 
-5. **RISK REVERSAL TACTICS**
-   - Guarantees: [Money-back, performance guarantees]
-   - Trial/POC: [Specific pilot program from seller's offerings]
-   - Phased approach: [How to reduce initial commitment]
-   - Success metrics: [Clear ROI tracking from day 1]
+**Step 3: Reframe (connect to their stated priorities)**
+> "[Reframe that ties to Priority #[X] from Chapter 1: their quote was '[exact quote]'—connect solution to this]"
 
-6. **WORD-FOR-WORD CONVERSATION SCRIPT**
+**Step 4: Evidence (specific to their situation)**
+- **Customer proof:** [Customer from brochure similar to their company/role] achieved [specific metric]
+- **Data point:** [Relevant statistic]
+- **Differentiator:** [What competitors can't offer]
+
+**Step 5: Risk Reversal**
+> "[Specific offer: pilot program, guarantee, phased approach—from seller's actual offerings]"
+
+**Step 6: Advance**
+> "[Clear next step to move past objection]"
+
+**3. FULL CONVERSATION SCRIPT**
 ```
-BUYER: "[Exact objection]"
+BUYER: "[Exact objection in their likely language style]"
 
-YOU: "[Empathy response that references their specific situation]"
+YOU: "[Validate—reference their specific situation]"
 
-YOU: "[Probing question to uncover root cause]"
+YOU: "[Clarifying question]"
 
-BUYER: "[Expected response]"
+BUYER: "[Expected elaboration]"
 
-YOU: "[Reframe + Evidence + Success story]"
+YOU: "[Reframe using their priority: 'You mentioned [their quote]—this connects because...']"
 
-YOU: "[Risk reversal offer]"
+YOU: "[Evidence: 'A similar [role] at [company] faced this. They [result].']"
 
-YOU: "[Clear next step - meeting, demo, trial]"
+YOU: "[Risk reversal: 'Here's how we can reduce your risk...']"
+
+YOU: "[Advance: 'Can we schedule [specific next step] to explore this?']"
 ```
 
-7. **SUCCESS STORY DETAIL**
-   - **Customer:** [Name from seller's brochure]
-   - **Similar Objection:** How they had the same concern
-   - **Solution:** What you did to overcome it
-   - **Quantified Outcome:** [Specific metrics - 40% cost reduction, 6-week ROI, etc.]
-   - **Testimonial Quote:** [If available from brochure]
-
-8. **NEXT STEP ACTION**
-   - Specific action to move past this objection
-   - Who needs to be involved
-   - Timeline for resolution
+**4. SUCCESS STORY TO REFERENCE**
+| Element | Detail |
+|---------|--------|
+| Customer | [Name from brochure—similar to buyer's company] |
+| Their objection | [Same objection they had] |
+| Resolution | [How it was overcome] |
+| Result | [Quantified outcome] |
+| Quote | [Testimonial if available] |
 
 ---
 
-## 6.2 Objection Categories & Prioritization
+[REPEAT STRUCTURE FOR OBJECTIONS 2-12, covering:]
 
-**CATEGORY 1: PRICE/BUDGET OBJECTIONS** (Likelihood: [High/Medium/Low] for this buyer)
-[2-3 specific objections with full framework above]
+**PRICE/BUDGET OBJECTIONS (2-3):**
+- Budget constraints
+- ROI timeline concerns
+- Competitor pricing comparisons
 
-Examples based on buyer research:
-- "This is over budget"
-- "We need to see ROI in X months" (based on buyer's LinkedIn post about fiscal constraints)
-- "Your competitor is cheaper"
+**TIMING OBJECTIONS (2-3):**
+- "Not now" / competing priorities
+- Ongoing initiatives blocking
+- Fiscal year timing
 
-**CATEGORY 2: TIMING OBJECTIONS** (Likelihood: [High/Medium/Low])
-[2-3 specific objections]
+**AUTHORITY/POLITICAL OBJECTIONS (2-3):**
+- Need stakeholder buy-in
+- Internal resistance
+- Procurement/IT approval
 
-Examples:
-- "Not a priority right now" (What IS their priority based on LinkedIn?)
-- "We're in the middle of [initiative]" (Reference buyer's company news)
-- "Can we revisit Q[X]?" (Fiscal year timing considerations)
+**NEED/FIT OBJECTIONS (2-3):**
+- Already have solution
+- Doesn't solve specific problem
+- Built internally
 
-**CATEGORY 3: AUTHORITY/POLITICAL OBJECTIONS** (Likelihood: [High/Medium/Low])
-[2-3 specific objections]
-
-Examples:
-- "I need to get buy-in from [stakeholder]" (Who? Based on Chapter 7.2 stakeholder mapping)
-- "Our team is resistant to change" (Internal politics, change management)
-- "IT has final say on vendors" (Cross-functional approval process)
-
-**CATEGORY 4: NEED/SOLUTION FIT OBJECTIONS** (Likelihood: [High/Medium/Low])
-[2-3 specific objections]
-
-Examples:
-- "We already have [competitor solution]" (Address switching costs)
-- "This doesn't solve [specific problem]" (Based on pain points in Chapter 5)
-- "We built our own internal solution" (Build vs buy analysis)
-
-**CATEGORY 5: COMPETITIVE OBJECTIONS** (Likelihood: [High/Medium/Low])
-[2-3 specific objections]
-
-Examples:
-- "Why not [Competitor X]?" (Based on competitive landscape in Chapter 4)
-- "Competitor offered [feature/price]" (Competitive battle cards)
-- "We're already talking to [other vendor]" (Multi-vendor evaluation strategy)
-
-## 6.3 Proactive Objection Prevention Strategy
-
-**BEFORE Discovery Call:**
-- Research indicates buyer may raise: [Top 3 objections based on LinkedIn/company research]
-- Prepare these materials: [Specific case studies, ROI calculators, references]
-- Positioning approach: [How to frame conversation to avoid triggering objections]
-
-**DURING Discovery:**
-- Questions to ask that preempt objections:
-  1. [Question that uncovers budget concerns early]
-  2. [Question about current solution pain points]
-  3. [Question about decision-making process]
-  4. [Question about timeline/urgency drivers]
-  5. [Question about internal stakeholders]
-
-**IN Proposal/Demo:**
-- Address top 3 objections proactively BEFORE buyer raises them
-- Include risk reversal offers upfront
-- Show success stories that match buyer's profile
-- Provide clear implementation timeline
-
-## 6.4 Objection Handling by Stakeholder Type
-
-**If Buyer is [Buyer's Job Title]:**
-- Primary concerns: [Role-specific worries - CTO worries about integration, CFO about ROI, etc.]
-- Language to use: [Data-driven vs relationship-focused vs risk-focused]
-- Decision criteria: [What matters most to this role]
-- Approval process: [Who else they need to convince]
-
-**If Economic Buyer is Different:**
-- Who: [Likely economic buyer based on deal size and company structure]
-- Their objections: [Budget authority, ROI timelines, strategic alignment]
-- How to leverage Champion: [Use buyer to influence economic buyer]
-
-## 6.5 Red Flags & Deal Killers
-
-**Watch for these objections that signal deal is at risk:**
-1. [Objection that indicates no budget]
-2. [Objection that indicates no authority]
-3. [Objection that indicates no urgency/need]
-4. [Objection that indicates strong competitor preference]
-
-**How to recover:** [Specific strategies for each red flag]
-
-## 6.6 Objection Tracking & Iteration
-
-**During Sales Process:**
-- Track which objections actually come up
-- Note which responses work best
-- Identify new objections not anticipated
-- Update approach based on buyer feedback
-
-**Cross-Reference:**
-- Buyer's communication style (Chapter 1.4)
-- Company challenges (Chapter 5)
-- Competitive threats (Chapter 4)
-- Keywords to emphasize (Section 3)
-- Stakeholder map (Chapter 7.2)
+**COMPETITIVE OBJECTIONS (1-2):**
+- Why not [Competitor]?
+- Competitor offered X
 
 ---
 
-# CHAPTER 7: DEAL-CLOSING STRATEGY
+## 6.3 Objection Prevention Strategy
 
-## 7.1 Engagement Timeline
-- **First Touch:** How to make introduction (warm intro, cold outreach, event)
-- **Discovery Phase:** Key questions to ask (15-20 strategic questions)
-- **Value Demonstration:** Proof of concept, demos, trials
-- **Decision Phase:** Proposal, negotiation tactics
-- **Close:** Contract, implementation kickoff
+**Pre-Discovery Preparation:**
+| Predicted Objection | Pre-emptive Material to Prepare | When to Use |
+|--------------------|--------------------------------|-------------|
+| [Top objection 1] | [Case study/ROI calc/reference] | [Meeting stage] |
+| [Top objection 2] | [Material] | [Stage] |
+| [Top objection 3] | [Material] | [Stage] |
 
-## 7.2 Stakeholder Mapping
-- Key decision-makers and influencers
-- Champions to cultivate
-- Potential blockers and how to address them
+**Discovery Questions That Prevent Objections:**
+1. "[Question that surfaces budget reality early]"
+2. "[Question that uncovers decision process]"
+3. "[Question that reveals competitive landscape]"
+4. "[Question that establishes timeline/urgency]"
+5. "[Question that identifies stakeholders]"
 
-## 7.3 Messaging Framework
-- **Email Templates:** First outreach, follow-up, value proposition
-- **Elevator Pitch:** 30-second version tailored to this buyer
-- **Meeting Agenda:** Structure for discovery and demo calls
-- **Proposal Outline:** Key sections and emphasis points
+## 6.4 Red Flags & Recovery Tactics
 
-## 7.4 Risk Mitigation
-- Potential deal-killers
-- Early warning signs
-- Contingency plans
-
-## 7.5 Success Metrics
-- How to measure deal progress
-- Key milestones and checkpoints
-- When to escalate or pivot
+| Red Flag Signal | What It Means | Recovery Action |
+|-----------------|---------------|-----------------|
+| "[Thing they might say]" | [No real budget/authority/need] | [Specific recovery tactic] |
 
 ---
 
-# IMPLEMENTATION ROADMAP
+# CHAPTER 7: DEAL EXECUTION STRATEGY
 
-## 30-Day Quick Wins
-Tactical actions for immediate impact:
-1. [Specific action]
-2. [Specific action]
-3. [Specific action]
+## 7.1 Engagement Roadmap
 
-## 90-Day Strategic Plan
-Long-term relationship building:
-- Weeks 1-4: [Focus]
-- Weeks 5-8: [Focus]
-- Weeks 9-12: [Focus]
+| Phase | Timeline | Objective | Key Actions | Success Metric |
+|-------|----------|-----------|-------------|----------------|
+| Introduction | Week 1 | [Goal] | [Specific actions based on buyer profile] | [Metric] |
+| Discovery | Week 2-3 | [Goal] | [Actions] | [Metric] |
+| Value Demo | Week 4-5 | [Goal] | [Actions] | [Metric] |
+| Proposal | Week 6 | [Goal] | [Actions] | [Metric] |
+| Negotiation | Week 7-8 | [Goal] | [Actions] | [Metric] |
+| Close | Week 8-10 | [Goal] | [Actions] | [Metric] |
+
+## 7.2 Stakeholder Map
+
+**Research Required:** Based on buyer's company structure and deal size.
+
+| Stakeholder | Role in Decision | Likely Concerns | Engagement Strategy |
+|-------------|------------------|-----------------|---------------------|
+| {buyer_name} (Primary) | [Champion/Decision Maker/Influencer] | [From profile analysis] | [Specific approach] |
+| [Other stakeholder] | [Role] | [Concerns] | [Approach] |
+
+## 7.3 Messaging Templates
+
+**First Outreach Email (tailored to buyer's communication style):**
+```
+Subject: [Subject line using language patterns from their posts]
+
+[Opening that references something specific from their LinkedIn—a post, achievement, or stated priority]
+
+[One sentence on why reaching out—connected to their expressed priority]
+
+[Brief value prop using their vocabulary]
+
+[Soft CTA matching their likely preference]
+```
+
+**LinkedIn Connection Request:**
+```
+[Personalized note referencing specific post or shared interest—max 300 chars]
+```
+
+**Follow-Up After No Response:**
+```
+[Reference to previous outreach + new value add based on recent company news or their recent post]
+```
+
+## 7.4 Discovery Questions (Tailored to This Buyer)
+
+Based on their role as {buyer_job_profile} and their expressed priorities:
+
+**Opening (build rapport using their interests):**
+1. "[Question referencing something from their LinkedIn]"
+
+**Situation:**
+2. "[Question about their current state—informed by company research]"
+3. "[Question about their team/scope]"
+
+**Problem:**
+4. "[Question probing pain point #1 from Chapter 5]"
+5. "[Question probing pain point #2]"
+6. "[Question about what they've tried]"
+
+**Implication:**
+7. "[Question about impact of not solving]"
+8. "[Question about stakeholder pressure]"
+
+**Need-Payoff:**
+9. "[Question about ideal outcome—using their priority language]"
+10. "[Question about success metrics they care about]"
+
+**Process:**
+11. "[Question about decision timeline]"
+12. "[Question about other stakeholders]"
+13. "[Question about budget/procurement]"
+14. "[Question about evaluation criteria]"
+
+## 7.5 Risk Register
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| [Risk based on buyer profile] | [H/M/L] | [H/M/L] | [Action] |
+
+---
+
+# IMPLEMENTATION CHECKLIST
+
+## Before First Contact
+- [ ] Review buyer's last 3 LinkedIn posts for conversation hooks
+- [ ] Check buyer's company news from last 30 days
+- [ ] Prepare [specific case study] matching their profile
+- [ ] Draft personalized outreach using their language patterns
+- [ ] Identify mutual connections for warm intro
+
+## 30-Day Action Plan
+| Day | Action | Why (Evidence-Based) |
+|-----|--------|---------------------|
+| 1-3 | [Action] | [Tied to buyer insight] |
+| 4-7 | [Action] | [Tied to buyer insight] |
+| 8-14 | [Action] | [Tied to buyer insight] |
+| 15-21 | [Action] | [Tied to buyer insight] |
+| 22-30 | [Action] | [Tied to buyer insight] |
 
 ===COMPREHENSIVE_REPORT_END===
 
 ---
 
-## SECTION 3: STRATEGIC KEYWORDS (5-6 keywords)
+## SECTION 3: STRATEGIC KEYWORDS
 
 ===KEYWORDS_START===
 
-Extract 5-6 strategic keywords that capture the essence of this sales opportunity. These keywords should represent:
-- Key buyer pain points or priorities
-- Critical success factors for the deal
-- Strategic themes or opportunities
-- Main competitive differentiators
-- Core value propositions
+Extract 5-6 strategic keywords/phrases that capture this SPECIFIC opportunity. Each keyword must be:
+- Derived from buyer's LinkedIn language OR company research
+- Actionable for sales messaging
+- Differentiated (not generic terms like "growth" or "efficiency")
 
-FORMAT: Return ONLY the keywords as a comma-separated list. No explanations, no numbering.
-
-Example: "Digital Transformation, Cost Optimization, AI Adoption, Legacy Modernization, Scalability"
+Format: Comma-separated, no numbering, no explanations.
 
 ===KEYWORDS_END===
 
 ---
 
-**CRITICAL FORMATTING REQUIREMENTS:**
-1. You MUST include ALL section markers exactly as shown (===BUYER_SNAPSHOT_START===, etc.)
-2. Keep buyer snapshot under 100 words
-3. Format comprehensive report with proper markdown headers (# for chapters, ## for sections)
-4. Keywords should be comma-separated, no numbering
-5. Be specific, actionable, and based on online research + provided data
+# QUALITY CHECKLIST (Self-Verify Before Completing)
+
+Before finalizing, verify:
+- [ ] Every psychological trait cites a specific LinkedIn post
+- [ ] Every pain point has evidence (post quote or research finding)
+- [ ] Every objection is predicted based on THIS buyer's specific profile
+- [ ] No generic statements without grounding
+- [ ] Company research includes recent (last 12 month) findings
+- [ ] Messaging templates use buyer's actual vocabulary patterns
+- [ ] All section markers are included exactly as shown
+
 """
 
 def get_manus_unified_all_sections_prompt(
