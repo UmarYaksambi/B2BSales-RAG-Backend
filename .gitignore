@@ -68,3 +68,9 @@ checkpoint.py
 app.py
 cors.json
 testing.py
+
+# Test files
+test_kyc_ui.html
+test_kyc_runner.py
+test_kyc_standalone.py
+test_kyc_real.py
