@@ -14,7 +14,7 @@ from pdf2image import convert_from_path
 from pptx import Presentation
 from trafilatura import extract
 
-from core.config import get_g_vars, CHUNK_SIZE, OVERLAP_SIZE, CHUNK_INSERT_BATCH_SIZE
+from core.config import get_g_vars, CHUNK_SIZE, OVERLAP_SIZE, CHUNK_INSERT_BATCH_SIZE, get_tokenizer
 from services.ai_helpers import get_embeddings
 from services.storage import fetch_html
 
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 def chunk_text(text: str) -> List[str]:
     g_vars = get_g_vars()
-    tokenizer = g_vars["tokenizer"]
+    tokenizer = get_tokenizer()
     if not text: return []
     tokens = tokenizer.encode(text)
     chunks_by_tokens = [tokens[i:i + CHUNK_SIZE] for i in range(0, len(tokens), CHUNK_SIZE - OVERLAP_SIZE)]

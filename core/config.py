@@ -40,7 +40,7 @@ g_vars = {
     "gcs_client": None,
     "embedding_tokenizer": None,
     "embedding_model": None,
-    "tokenizer": tiktoken.get_encoding("cl100k_base"),
+    "tokenizer": None,
     "device": torch.device("cuda" if torch.cuda.is_available() else "cpu")
 }
 
@@ -82,3 +82,10 @@ def init_tesseract():
 def close_clients():
     """Placeholder for any client cleanup logic."""
     pass
+
+def get_tokenizer():
+    tokenizer = g_vars["tokenizer"]
+    if tokenizer is None:
+        tokenizer = tiktoken.get_encoding("cl100k_base")
+        g_vars["tokenizer"] = tokenizer
+    return tokenizer
