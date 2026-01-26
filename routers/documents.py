@@ -8,6 +8,7 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 from datetime import timedelta
 import asyncio
 import io
+import httpx
 
 from fastapi import APIRouter, HTTPException, UploadFile, File, BackgroundTasks, Depends, Form
 
@@ -29,7 +30,8 @@ async def upload_document(
     user_id: str = Depends(get_user_id_from_token),
     file: UploadFile = File(...),
     description: Optional[str] = Form(None),
-    spaces: Optional[str] = Form(None)
+    spaces: Optional[str] = Form(None),
+    use_focus: bool = Form(False)  
 ):
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
@@ -56,7 +58,7 @@ async def upload_document(
         tmp.write(await file.read())
         temp_file_path = tmp.name
     
-    background_tasks.add_task(process_document_background, source_id, user_id, temp_file_path, gcs_object_name)
+    background_tasks.add_task(process_document_background, source_id, user_id, temp_file_path, gcs_object_name, use_focus)
     
     return UploadResponse(message="File upload accepted.", source_id=source_id, filename=original_filename)
 
@@ -189,7 +191,12 @@ async def crawl_website(request: CrawlRequest, background_tasks: BackgroundTasks
     if response.data:
         raise HTTPException(status_code=409, detail=f"URL '{url_str}' has already been indexed.")
 
-    html_content = await fetch_html(url_str)
+    try:
+        html_content = await fetch_html(url_str)
+    except httpx.HTTPStatusError as e:
+        logger.error(f"Failed to fetch {url_str}: {e}")
+        raise HTTPException(status_code=400, detail="The website prohibits web crawlers.") 
+       
     text_content = extract_text_from_html(html_content)
     if not text_content:
         raise HTTPException(status_code=400, detail="No extractable text found at the URL.")
@@ -202,7 +209,7 @@ async def crawl_website(request: CrawlRequest, background_tasks: BackgroundTasks
     }).execute()
     source_id = source_record.data[0]['id']
 
-    background_tasks.add_task(process_website_background, source_id, user_id, url_str, text_content)
+    background_tasks.add_task(process_website_background, source_id, user_id, url_str, text_content, getattr(request, 'use_focus', False))
     return CrawlResponse(message="Website crawl accepted.", source_id=source_id, url=url_str)
 
 @router.patch("/sources/{source_id}/recrawl", status_code=202)

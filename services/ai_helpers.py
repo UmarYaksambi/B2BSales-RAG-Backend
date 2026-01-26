@@ -1,10 +1,9 @@
-
 import os
 import asyncio
 import json
 import logging
 import re
-from typing import List, AsyncGenerator
+from typing import List, AsyncGenerator, Any, cast, Optional
 
 import httpx
 import numpy as np
@@ -77,7 +76,7 @@ async def stream_groq_response(messages: List[dict]) -> AsyncGenerator[str, None
         logger.error(f"Groq stream failed: {e}", exc_info=True)
         yield "Error: Failed to get response from language model."
 
-async def call_groq_llm(prompt: str, system_prompt: str = None, max_tokens: int = 2000, is_json: bool = False) -> str:
+async def call_groq_llm(prompt: str, system_prompt: Optional[str] = None, max_tokens: int = 2000, is_json: bool = False) -> str:
     """Generic function to call the Groq LLM API."""
     try:
         messages = [{"role": "user", "content": prompt}]
@@ -115,3 +114,76 @@ def parse_json_from_llm_response(response: str) -> dict:
     except (json.JSONDecodeError, AttributeError) as e:
         logger.error(f"Failed to parse JSON from LLM response. Error: {e}. Response: {response}")
         raise ValueError("The AI model returned a response that could not be parsed as JSON.")
+
+async def call_openai_llm(prompt: str, system_prompt: Optional[str] = None, max_tokens: int = 2000, is_json: bool = False) -> str:
+    """Generic function to call the OpenAI LLM API."""
+    client = get_openai_client()
+    try:
+        messages = [{"role": "user", "content": prompt}]
+        if system_prompt:
+            messages.insert(0, {"role": "system", "content": system_prompt})
+        
+        response_format = {"type": "json_object"} if is_json else None
+
+        messages_param = cast(Any, messages)
+        response_format_param = cast(Any, response_format)
+        response = await asyncio.to_thread(
+            client.chat.completions.create,
+            model='gpt-4o',
+            messages=messages_param,
+            max_tokens=max_tokens,
+            response_format=response_format_param
+        )
+        content = response.choices[0].message.content
+        if content is None:
+            logger.error("OpenAI LLM returned empty content.", exc_info=True)
+            raise HTTPException(status_code=502, detail="The AI model returned no content.")
+        return content  
+    except Exception as e:
+        logger.error(f"OpenAI LLM call failed: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"The AI model service returned an error: {e}")
+
+async def extract_topics_from_text(text: str) -> List[str]:
+    """Uses OpenAI to extract 3-6 technical domains or keywords from text."""
+    system_prompt = (
+"""
+You are an expert content analyzer.
+
+Your task is to extract a concise set of high-level technical domains, keywords, or topics that best represent the provided document.
+
+You MUST identify and include the document's **primary domain or central subject** as the first topic. This primary topic should clearly describe what the document is fundamentally about.
+
+The number of topics must be **adaptive to the document size and complexity**:
+- For short or narrowly focused documents, extract **2-3 topics**
+- For medium-length documents, extract **3-4 topics**
+- For long or complex documents, extract **5-6 topics**
+
+Topics must:
+- Be high-level and semantically meaningful
+- Capture the core technical themes of the document
+- Avoid redundancy and overly granular or low-level details
+- Be phrased as clear, human-readable domain or topic labels
+
+These topics will be used to determine whether a user's question is relevant to this document during a meeting.
+
+Return the result **STRICTLY** as a JSON object with a single key `"topics"` containing a list of strings.
+Do not include any additional text, explanations, or formatting outside the JSON.
+"""
+    )
+    
+    # Truncate text to fit context window if necessary
+    truncated_text = text[:20000] 
+    
+    response = await call_openai_llm(
+        prompt=f"Document content:\n\n{truncated_text}",
+        system_prompt=system_prompt,
+        is_json=True
+    )
+    
+    try:
+        data = parse_json_from_llm_response(response)
+        topics = data.get("topics", [])
+        return topics[:6] # Ensure max 6
+    except Exception as e:
+        logger.error(f"Failed to extract topics: {e}")
+        return []

@@ -51,6 +51,7 @@ class CrawlRequest(BaseModel):
     url: HttpUrl
     description: Optional[str] = None
     spaces: Optional[List[str]] = Field(default_factory=list)
+    use_focus: bool = False
 
 class ChunkResponse(BaseModel):
     id: UUID

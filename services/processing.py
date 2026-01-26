@@ -1,5 +1,6 @@
 import logging
 import os
+import asyncio
 import traceback
 from pathlib import Path
 from typing import List
@@ -15,7 +16,7 @@ from pptx import Presentation
 from trafilatura import extract
 
 from core.config import get_g_vars, CHUNK_SIZE, OVERLAP_SIZE, CHUNK_INSERT_BATCH_SIZE, get_tokenizer
-from services.ai_helpers import get_embeddings
+from services.ai_helpers import get_embeddings, extract_topics_from_text
 from services.storage import fetch_html
 
 logger = logging.getLogger(__name__)
@@ -36,14 +37,32 @@ def extract_text_from_file(file_path: Path) -> str:
             doc = fitz.open(str(file_path))
             for page_num in range(doc.page_count):
                 page = doc[page_num]
-                page_text = page.get_text()
-                if page_text.strip():
+                # Request plain text output; handle multiple possible return types (str, list, dict)
+                raw_page_text = page.get_text("text")
+                def _normalize_text(pt):
+                    if isinstance(pt, str):
+                        return pt
+                    if isinstance(pt, list):
+                        parts = []
+                        for item in pt:
+                            if isinstance(item, dict):
+                                parts.append(item.get("text", ""))
+                            else:
+                                parts.append(str(item))
+                        return "\n".join(p for p in parts if p)
+                    if isinstance(pt, dict):
+                        if "text" in pt and isinstance(pt["text"], str):
+                            return pt["text"]
+                        return " ".join(str(v) for v in pt.values() if v)
+                    return str(pt) if pt is not None else ""
+                page_text = _normalize_text(raw_page_text)
+                if page_text and page_text.strip():
                     text += f"\n--- Page {page_num + 1} ---\n{page_text}"
                 else: # Attempt OCR for image-based pages
                     images = convert_from_path(str(file_path), first_page=page_num + 1, last_page=page_num + 1)
                     if images:
                         ocr_text = pytesseract.image_to_string(images[0])
-                        if ocr_text.strip():
+                        if ocr_text and ocr_text.strip():
                             text += f"\n--- Page {page_num + 1} [OCR] ---\n{ocr_text}"
         elif ext == ".docx":
             doc = docx.Document(str(file_path))
@@ -57,11 +76,16 @@ def extract_text_from_file(file_path: Path) -> str:
         elif ext in [".pptx", ".ppt"]:
             prs = Presentation(str(file_path))
             for slide in prs.slides:
-                slide_text = [
-                    shape.text_frame.text for shape in slide.shapes
-                    if hasattr(shape, "text_frame") and hasattr(shape.text_frame, "text") and shape.text_frame.text.strip()
-                ]
-                if slide_text: text += "\n".join(slide_text) + "\n"
+                slide_texts = []
+                for shape in slide.shapes:
+                    text_frame = getattr(shape, "text_frame", None)
+                    if not text_frame:
+                        continue
+                    shape_text = getattr(text_frame, "text", "")
+                    if shape_text and shape_text.strip():
+                        slide_texts.append(shape_text)
+                if slide_texts:
+                    text += "\n".join(slide_texts) + "\n"
         elif ext == ".html":
             html_content = file_path.read_text(encoding='utf-8')
             extracted_text = extract(html_content, include_comments=False, include_tables=True)
@@ -131,8 +155,49 @@ async def embed_and_store_text(source_id: str, text_content: str, user_id: str):
         error_message = f"An unexpected error occurred: {traceback.format_exc()}"
         supabase.table("sources").update({"ingestion_status": "FAILED", "error_message": error_message}).eq("id", source_id).execute()
 
+async def process_and_update_domains(user_id: str, text_content: str):
+    """
+    Analyzes text to find domains/keywords and updates the user's meeting_domains config.
+    """
+    g_vars = get_g_vars()
+    supabase = g_vars["supabase"]
+    try:
+        logger.info(f"Extracting meeting domains for user '{user_id}'...")
+        topics = await extract_topics_from_text(text_content)
+        
+        if not topics:
+            logger.warning("No topics found or extraction failed.")
+            return
+
+        res = supabase.table("user_configs").select("meeting_domains").eq("user_id", user_id).single().execute()
+        
+        if res.data:
+            existing_domains = res.data.get("meeting_domains") or []
+        else:
+            existing_domains = []
+            
+        existing_set = {d.strip().lower() for d in existing_domains}
+        new_domains = [t.strip() for t in topics if t.strip().lower() not in existing_set]
+        
+        updated_domains = existing_domains + new_domains
+        
+        if new_domains:
+            supabase.table("user_configs").upsert(
+                {
+                    "user_id": user_id, 
+                    "meeting_domains": updated_domains
+                },
+                on_conflict="user_id" 
+            ).execute()
+            logger.info(f"Updated meeting_domains for user '{user_id}' with: {new_domains}")
+        else:
+            logger.info(f"No new domains to add for user '{user_id}'.")
+
+    except Exception as e:
+        logger.error(f"Failed to update meeting domains for user '{user_id}': {e}", exc_info=True)
+
 # --- Background Task Wrappers ---
-async def process_document_background(source_id: str, user_id: str, file_path_str: str, gcs_object_name: str):
+async def process_document_background(source_id: str, user_id: str, file_path_str: str, gcs_object_name: str, use_focus: bool = False):
     file_path = Path(file_path_str)
     try:
         from services.storage import upload_to_gcs 
@@ -142,7 +207,13 @@ async def process_document_background(source_id: str, user_id: str, file_path_st
         if not full_text:
             raise ValueError("Document yielded no text after extraction.")
         
-        await embed_and_store_text(source_id, full_text, user_id)
+        # Run Embedding and Domain Extraction in Parallel
+        tasks = [embed_and_store_text(source_id, full_text, user_id)]
+        
+        if use_focus:
+            tasks.append(process_and_update_domains(user_id, full_text))
+            
+        await asyncio.gather(*tasks, return_exceptions=False)
 
     except Exception as e:
         # The core function already handles DB error state, just log here.
@@ -152,8 +223,17 @@ async def process_document_background(source_id: str, user_id: str, file_path_st
             os.remove(file_path_str)
             logger.info(f"[{source_id}] Cleaned up temporary file: {file_path_str}")
 
-async def process_website_background(source_id: str, user_id: str, url: str, text_content: str):
-    await embed_and_store_text(source_id, text_content, user_id)
+async def process_website_background(source_id: str, user_id: str, url: str, text_content: str, use_focus: bool = False):
+    """
+    Processes website content: embeds text and optionally extracts focus domains.
+    """
+    # Added use_focus and parallel logic for websites
+    tasks = [embed_and_store_text(source_id, text_content, user_id)]
+    
+    if use_focus:
+        tasks.append(process_and_update_domains(user_id, text_content))
+    
+    await asyncio.gather(*tasks, return_exceptions=False)
 
 async def initiate_recrawl_background(source_id: str, user_id: str, url: str):
     """
