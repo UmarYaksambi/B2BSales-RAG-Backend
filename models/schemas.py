@@ -3,7 +3,6 @@ from typing import List, Optional, Literal, Dict
 from pydantic import BaseModel, Field, HttpUrl
 from datetime import datetime
 from uuid import UUID
-from datetime import datetime
 
 RecrawlSchedule = Literal["NONE", "DAILY", "WEEKLY", "MONTHLY", "ONCE", None]
 
@@ -91,8 +90,19 @@ class SettingsModel(BaseModel):
     custom_prompt: Optional[str] = Field(default="", alias="customPrompt")
     selected_answer_styles: Optional[List[str]] = Field(default=[], alias="selectedAnswerStyles")
     meeting_domains: Optional[List[str]] = Field(default=["General Sales"], alias="meetingDomains")
-    strategic_keywords: Optional[List[str]] = Field(default=None)
-    executive_snapshot: Optional[str] = Field(default=None)
+    strategic_keywords: Optional[List[str]] = None
+    executive_snapshot: Optional[str] = None
+    seller_company: Optional[str] = None
+    products_services: Optional[str] = None
+    product_domain: Optional[str] = None
+    client_company: Optional[str] = None
+    seller_name: Optional[str] = None
+    client_names: Optional[str] = None
+
+    # ✅ ADD THIS CONFIG: This stops Pydantic from dropping Supabase's snake_case data
+    class Config:
+        populate_by_name = True
+        from_attributes = True
 
 class MeetingGoalBase(BaseModel):
     goal_description: str = Field(..., json_schema_extra={"example": "Secure a follow-up meeting with the CTO."})
@@ -193,7 +203,6 @@ class IdealAnswerRequest(BaseModel):
 
 class IdealAnswerResponse(BaseModel):
     answer: str
-
 
 # --- Help Chat Models ---
 class HelpChatRequest(BaseModel):

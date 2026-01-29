@@ -44,6 +44,25 @@ async def update_settings(
         
     if settings.executive_snapshot is not None:
         update_data["executive_snapshot"] = settings.executive_snapshot
+        
+    # New Meeting Focus / Detection Fields
+    if settings.seller_company is not None:
+        update_data["seller_company"] = settings.seller_company
+        
+    if settings.products_services is not None:
+        update_data["products_services"] = settings.products_services
+        
+    if settings.product_domain is not None:
+        update_data["product_domain"] = settings.product_domain
+        
+    if settings.client_company is not None:
+        update_data["client_company"] = settings.client_company
+        
+    if settings.seller_name is not None:
+        update_data["seller_name"] = settings.seller_name
+        
+    if settings.client_names is not None:
+        update_data["client_names"] = settings.client_names
     
     supabase.table("user_configs").upsert(update_data, on_conflict="user_id").execute()
     
