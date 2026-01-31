@@ -73,6 +73,13 @@ class AskBeyondResponse(BaseModel):
     answer: str
     question: str
 
+class CompanyDomainsRequest(BaseModel):
+    company_url: str = Field(..., min_length=1, max_length=500)
+
+class CompanyDomainsResponse(BaseModel):
+    primary_domain: str
+    sub_domains: str
+
 class FollowupRequest(BaseModel):
     question: str
 
