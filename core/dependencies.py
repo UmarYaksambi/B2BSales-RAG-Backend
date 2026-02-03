@@ -45,12 +45,11 @@ async def get_current_user_settings(user_id: str = Depends(get_user_id_from_toke
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
     try:
-        # ✅ FIX: Added the 6 new fields to the select query
         response = supabase.table("user_configs").select(
             "bot_name, selected_persona, custom_prompt, answer_styles, meeting_domains, "
             "strategic_keywords, executive_snapshot, "
             "seller_company, products_services, product_domain, "
-            "client_company, seller_name, client_names"
+            "client_company, seller_name, client_names, sub_domains, company_url"
         ).eq("user_id", user_id).single().execute()
 
         if response.data:
@@ -68,7 +67,9 @@ async def get_current_user_settings(user_id: str = Depends(get_user_id_from_toke
                 product_domain=response.data.get("product_domain", ""),
                 client_company=response.data.get("client_company", ""),
                 seller_name=response.data.get("seller_name", ""),
-                client_names=response.data.get("client_names", "")
+                client_names=response.data.get("client_names", ""),
+                sub_domains=response.data.get("sub_domains", ""),
+                company_url=response.data.get("company_url", "")
             )
         return SettingsModel()
     except Exception:

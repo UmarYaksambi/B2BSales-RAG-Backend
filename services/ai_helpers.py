@@ -147,27 +147,28 @@ async def extract_topics_from_text(text: str) -> List[str]:
     """Uses OpenAI to extract 3-6 technical domains or keywords from text."""
     system_prompt = (
 """
-You are an expert content analyzer.
+You are an information extraction system.
 
-Your task is to extract a concise set of high-level technical domains, keywords, or topics that best represent the provided document.
+Your task is to identify and extract ALL products, services, offerings, or solutions
+explicitly mentioned in the provided document.
 
-You MUST identify and include the document's **primary domain or central subject** as the first topic. This primary topic should clearly describe what the document is fundamentally about.
+Extraction rules:
+- Extract ONLY items that are explicitly stated in the text.
+- Do NOT infer, guess, or add products/services that are implied.
+- Include both tangible products and intangible services.
+- Include software, platforms, tools, subscriptions, APIs, features sold as offerings,
+  and professional services (e.g. consulting, support, implementation).
+- If the same product/service appears multiple times, list it only once.
+- Preserve the original wording used in the document.
+- Do NOT summarize or describe the items.
+- Do NOT include company names unless they are part of the product/service name.
 
-The number of topics must be **adaptive to the document size and complexity**:
-- For short or narrowly focused documents, extract **2-3 topics**
-- For medium-length documents, extract **3-4 topics**
-- For long or complex documents, extract **5-6 topics**
+Output format:
+Return a JSON array of strings.
+Each string must be the exact name or phrase used in the document.
 
-Topics must:
-- Be high-level and semantically meaningful
-- Capture the core technical themes of the document
-- Avoid redundancy and overly granular or low-level details
-- Be phrased as clear, human-readable domain or topic labels
+If no products or services are mentioned, return an empty JSON array [].
 
-These topics will be used to determine whether a user's question is relevant to this document during a meeting.
-
-Return the result **STRICTLY** as a JSON object with a single key `"topics"` containing a list of strings.
-Do not include any additional text, explanations, or formatting outside the JSON.
 """
     )
     

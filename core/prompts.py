@@ -97,13 +97,13 @@ Your task is to analyze a company based on its URL and identify:
 3. Identify sub-domains - specific areas, specializations, or product categories within that primary domain.
 4. Return ONLY a valid JSON object with exactly this structure:
 {
-    "primary_domain": "string",
+    "product_domain": "string",
     "sub_domains": "string1, string2, string3"
 }
 
 **Important:**
-- The primary_domain should be a single, concise industry category.
+- The product_domain should be a single, concise industry category.
 - The sub_domains should be a comma-separated string of specific specializations or niches.
 - Be specific and accurate based on the company's actual business activities.
 - Do not include any explanations, prose, or additional text - only the JSON object.
-- If you cannot determine the domains, use "Unknown" for primary_domain and an empty string for sub_domains."""
+- If you cannot determine the domains, use "Unknown" for product_domain and an empty string for sub_domains."""

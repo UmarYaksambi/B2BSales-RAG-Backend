@@ -157,44 +157,72 @@ async def embed_and_store_text(source_id: str, text_content: str, user_id: str):
 
 async def process_and_update_domains(user_id: str, text_content: str):
     """
-    Analyzes text to find domains/keywords and updates the user's meeting_domains config.
+    Extracts products/services from text and appends them (comma-separated)
+    into user_configs.products_services (TEXT).
     """
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
+
     try:
-        logger.info(f"Extracting meeting domains for user '{user_id}'...")
+        logger.info(f"Extracting products & services for user '{user_id}'...")
+
         topics = await extract_topics_from_text(text_content)
-        
+
         if not topics:
-            logger.warning("No topics found or extraction failed.")
+            logger.info("No products or services extracted.")
             return
 
-        res = supabase.table("user_configs").select("meeting_domains").eq("user_id", user_id).single().execute()
-        
-        if res.data:
-            existing_domains = res.data.get("meeting_domains") or []
-        else:
-            existing_domains = []
-            
-        existing_set = {d.strip().lower() for d in existing_domains}
-        new_domains = [t.strip() for t in topics if t.strip().lower() not in existing_set]
-        
+        # Fetch existing comma-separated TEXT
+        res = (
+            supabase
+            .table("user_configs")
+            .select("products_services")
+            .eq("user_id", user_id)
+            .single()
+            .execute()
+        )
+
+        raw = res.data.get("products_services") if res.data else ""
+        raw = raw or ""
+
+        existing_domains = [
+            item.strip()
+            for item in raw.split(",")
+            if item.strip()
+        ]
+
+        existing_set = {item.lower() for item in existing_domains}
+
+        new_domains = [
+            t.strip()
+            for t in topics
+            if t.strip() and t.strip().lower() not in existing_set
+        ]
+
+        if not new_domains:
+            logger.info(f"No new products or services to add for user '{user_id}'.")
+            return
+
         updated_domains = existing_domains + new_domains
-        
-        if new_domains:
-            supabase.table("user_configs").upsert(
-                {
-                    "user_id": user_id, 
-                    "meeting_domains": updated_domains
-                },
-                on_conflict="user_id" 
-            ).execute()
-            logger.info(f"Updated meeting_domains for user '{user_id}' with: {new_domains}")
-        else:
-            logger.info(f"No new domains to add for user '{user_id}'.")
+        updated_text = ", ".join(updated_domains)
+
+        supabase.table("user_configs").upsert(
+            {
+                "user_id": user_id,
+                "products_services": updated_text
+            },
+            on_conflict="user_id"
+        ).execute()
+
+        logger.info(
+            f"Updated products & services for user '{user_id}' with: {new_domains}"
+        )
 
     except Exception as e:
-        logger.error(f"Failed to update meeting domains for user '{user_id}': {e}", exc_info=True)
+        logger.error(
+            f"Failed to update products & services for user '{user_id}': {e}",
+            exc_info=True
+        )
 
 # --- Background Task Wrappers ---
 async def process_document_background(source_id: str, user_id: str, file_path_str: str, gcs_object_name: str, use_focus: bool = False):

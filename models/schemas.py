@@ -77,7 +77,7 @@ class CompanyDomainsRequest(BaseModel):
     company_url: str = Field(..., min_length=1, max_length=500)
 
 class CompanyDomainsResponse(BaseModel):
-    primary_domain: str
+    product_domain: str
     sub_domains: str
 
 class FollowupRequest(BaseModel):
@@ -105,6 +105,8 @@ class SettingsModel(BaseModel):
     client_company: Optional[str] = None
     seller_name: Optional[str] = None
     client_names: Optional[str] = None
+    sub_domains: Optional[str] = None
+    company_url: Optional[str] = None
 
     # ✅ ADD THIS CONFIG: This stops Pydantic from dropping Supabase's snake_case data
     class Config:

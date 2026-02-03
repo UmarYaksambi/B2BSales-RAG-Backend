@@ -23,7 +23,7 @@ headers: {
 ## Response (Success - 200)
 ```json
 {
-  "primary_domain": "Technology",
+  "product_domain": "Technology",
   "sub_domains": "Software, Cloud Services, AI/ML"
 }
 ```
@@ -51,7 +51,7 @@ async function getCompanyDomains(companyUrl, accessToken) {
 
 // Usage
 const result = await getCompanyDomains('https://www.microsoft.com', userToken);
-console.log(result.primary_domain);  // "Technology"
+console.log(result.product_domain);  // "Technology"
 console.log(result.sub_domains);     // "Software, Cloud Services, Operating Systems"
 ```
 
