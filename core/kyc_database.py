@@ -194,3 +194,67 @@ async def get_profile_by_job_id(
     except Exception as e:
         logger.error(f"Failed to fetch profile from database: {e}", exc_info=True)
         raise Exception(f"Database fetch failed: {str(e)}")
+
+
+async def upsert_user_config(
+    user_id: str,
+    seller_name: str,
+    seller_company: str,
+    seller_website: Optional[str],
+    buyer_name: str,
+    buyer_company: str
+) -> Dict[str, Any]:
+    """
+    Upsert user configuration to Supabase user_configs table.
+    Inserts if user_id doesn't exist, updates if it does.
+
+    Args:
+        user_id: The authenticated user's ID
+        seller_name: Seller's name
+        seller_company: Seller's company
+        seller_website: Seller's website URL
+        buyer_name: Buyer's name (saved to client_names)
+        buyer_company: Buyer's company (saved to client_company)
+
+    Returns:
+        Dict with the upserted record
+
+    Raises:
+        Exception if upsert fails
+    """
+    g_vars = get_g_vars()
+    supabase = g_vars["supabase"]
+
+    if not supabase:
+        raise Exception("Supabase client not initialized")
+
+    try:
+        # Prepare the data to upsert
+        record = {
+            "user_id": user_id,
+            "seller_name": seller_name,
+            "seller_company": seller_company,
+            "company_url": seller_website,
+            "client_names": buyer_name,
+            "client_company": buyer_company,
+            "updated_at": datetime.utcnow().isoformat()
+        }
+
+        logger.info(f"Upserting user_configs for user_id: {user_id}")
+
+        # Use upsert to insert or update
+        response = await asyncio.to_thread(
+            lambda: supabase.table("user_configs")
+            .upsert(record, on_conflict="user_id")
+            .execute()
+        )
+
+        if response.data:
+            logger.info(f"Successfully upserted user_configs. Record: {response.data[0].get('user_id')}")
+            return response.data[0]
+        else:
+            raise Exception("No data returned from upsert operation")
+
+    except Exception as e:
+        logger.error(f"Failed to upsert user_configs: {e}", exc_info=True)
+        raise Exception(f"User configs upsert failed: {str(e)}")

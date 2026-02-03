@@ -6,7 +6,7 @@ from datetime import datetime
 
 from models.kyc_models import ProfileRequest, JobResponse, JobStatusResponse, SummarizeResponse, ProfileRequestV2, JobStatusResponseV2
 from services.kyc_services import summarize_content, process_profile_v2
-from core.kyc_database import get_user_id_from_token, get_user_profiles, get_profile_by_job_id
+from core.kyc_database import get_user_id_from_token, get_user_profiles, get_profile_by_job_id, upsert_user_config
 
 # Initialize APIRouter
 router = APIRouter(
@@ -33,6 +33,20 @@ async def start_profile_generation_v2(
     # Extract user_id from JWT token (ADD THIS)
     user_id = await get_user_id_from_token(request)
 
+    # Upsert user_configs table with seller and buyer information
+    try:
+        await upsert_user_config(
+            user_id=user_id,
+            seller_name=profile_request.seller_name,
+            seller_company=profile_request.seller_company,
+            seller_website=profile_request.seller_website,
+            buyer_name=profile_request.buyer_name,
+            buyer_company=profile_request.buyer_company
+        )
+    except Exception as e:
+        # Log the error but don't fail the request
+        print(f"Warning: Failed to upsert user_configs: {str(e)}")
+
     # Initialize V2 job
     jobs[job_id] = {
         "job_id": job_id,
@@ -49,7 +63,7 @@ async def start_profile_generation_v2(
     }
 
     # Start background processing
-    background_tasks.add_task(process_profile_v2, job_id, profile_request, jobs)  
+    background_tasks.add_task(process_profile_v2, job_id, profile_request, jobs)
 
     return JobResponse(job_id=job_id, status="running")
 
