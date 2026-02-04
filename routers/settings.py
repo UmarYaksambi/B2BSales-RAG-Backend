@@ -11,7 +11,7 @@ from core.config import get_g_vars, OPENAI_CHAT_MODEL
 from core.dependencies import get_user_id_from_token, get_current_user_settings
 from core.prompts import COMPANY_DOMAINS_SYSTEM_PROMPT
 from models.schemas import SettingsModel, CompanyDomainsRequest, CompanyDomainsResponse
-from services.ai_helpers import get_openai_client, parse_json_from_llm_response
+from services.ai_helpers import get_openai_async_client, parse_json_from_llm_response
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["System & Settings"])
@@ -37,6 +37,7 @@ async def update_settings(
     """Updates or creates settings for the authenticated user."""
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
+    
     update_data = {
         "user_id": user_id,
         "bot_name": settings.bot_name,
@@ -96,27 +97,34 @@ async def get_company_domains(
     if not company_url:
         raise HTTPException(status_code=400, detail="Company URL cannot be empty.")
 
-    client = get_openai_client()
+    client = await get_openai_async_client()
+    
     try:
-            completion = await asyncio.to_thread(
-                client.chat.completions.create,
-                model=OPENAI_CHAT_MODEL,
-                messages=[
-                    {"role": "system", "content": COMPANY_DOMAINS_SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Analyze the company at: {request.company_url}"}
-                ],
-            )
-
-            response_content = completion.choices[0].message.content
-            if not response_content:
-                raise HTTPException(status_code=500, detail="AI returned empty content")
-
-            response_data = parse_json_from_llm_response(response_content)
-            
-            return CompanyDomainsResponse(
-                product_domain=response_data.get("product_domain", "Unknown"),
-                sub_domains=response_data.get("sub_domains", "")
+        completion = await client.chat.completions.create(
+            model=OPENAI_CHAT_MODEL,
+            messages=[
+                {"role": "system", "content": COMPANY_DOMAINS_SYSTEM_PROMPT},
+                {"role": "user", "content": f"Analyze the company at: {request.company_url}"}
+            ],
         )
+
+        response_content = completion.choices[0].message.content
+        if not response_content:
+            raise HTTPException(status_code=500, detail="AI returned empty content")
+
+        response_data = parse_json_from_llm_response(response_content)
+        
+        return CompanyDomainsResponse(
+            product_domain=response_data.get("product_domain", "Unknown"),
+            sub_domains=response_data.get("sub_domains", "")
+        )
+        
+    except openai.APITimeoutError:
+        logger.error("OpenAI API timeout in get_company_domains")
+        raise HTTPException(status_code=504, detail="Request to AI model timed out")
+    except openai.APIError as e:
+        logger.error(f"OpenAI API error: {e}")
+        raise HTTPException(status_code=502, detail=f"AI model service error: {e}")
     except Exception as e:
-        logger.error(f"Failed to analyze company: {e}")
+        logger.error(f"Failed to analyze company: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))

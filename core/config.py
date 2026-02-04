@@ -28,6 +28,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "llama-3.3-70b-versatile"
 OPENAI_CHAT_MODEL = "gpt-4o-search-preview"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 BASE_URL = os.getenv("BASE_URL", "https://spikedai-production-application-822359826336.us-central1.run.app").strip()
 CHUNK_INSERT_BATCH_SIZE = 100
 DEFAULT_TEST_USER_ID = "fd3ff615-b248-4e8f-84f1-ff458bf30d48"

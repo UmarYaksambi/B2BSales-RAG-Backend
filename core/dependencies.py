@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import httpx 
 from fastapi import Request, Depends, HTTPException
 
 from core.config import get_g_vars, DEFAULT_TEST_USER_ID, APP_ENV
@@ -10,6 +11,7 @@ logger = logging.getLogger(__name__)
 async def get_user_id_from_token(request: Request) -> str:
     """
     Validates the bearer token and returns the user ID.
+    Includes retry logic for intermittent Supabase/httpx connection drops.
     Raises 401 Unauthorized in production if the token is invalid or missing.
     """
     auth_header = request.headers.get("Authorization")
@@ -27,8 +29,22 @@ async def get_user_id_from_token(request: Request) -> str:
         if scheme.lower() != "bearer":
             raise HTTPException(status_code=401, detail="Invalid authentication scheme.")
 
-        user_response = await asyncio.to_thread(supabase.auth.get_user, token)
-        if not user_response.user:
+        max_retries = 3
+        user_response = None
+        
+        for attempt in range(max_retries):
+            try:
+                user_response = await asyncio.to_thread(supabase.auth.get_user, token)
+                break  
+            except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError) as e:
+                if attempt < max_retries - 1:
+                    logger.warning(f"Auth connection dropped (attempt {attempt+1}/{max_retries}). Retrying...")
+                    await asyncio.sleep(0.2)
+                    continue
+                else:
+                    raise e
+
+        if not user_response or not user_response.user:
             raise HTTPException(status_code=401, detail="Invalid or expired token.")
         
         return user_response.user.id
