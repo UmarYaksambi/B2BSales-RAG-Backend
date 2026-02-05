@@ -16,7 +16,6 @@ from services.ai_helpers import (
     stream_groq_response, 
     call_groq_llm, 
     stream_openai_response, 
-    stream_gemini_response,
     get_openai_async_client
 )
 
@@ -119,7 +118,7 @@ async def ask_question(
     ]
 
     return StreamingResponse(
-        stream_openai_response(messages, model='gpt-4o-mini'),
+        stream_groq_response(messages),
         media_type="text/event-stream",
         headers={
             "X-Sources": sources_json,

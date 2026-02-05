@@ -10,10 +10,8 @@ import numpy as np
 import openai
 import torch
 from fastapi import HTTPException
-from google import genai
-from google.genai import types
 
-from core.config import get_g_vars, GROQ_API_URL, GROQ_API_KEY, GROQ_MODEL, OPENAI_CHAT_MODEL, GEMINI_API_KEY
+from core.config import get_g_vars, GROQ_API_URL, GROQ_API_KEY, GROQ_MODEL, OPENAI_CHAT_MODEL
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +26,6 @@ MAX_CONNECTIONS = 200
 _clients_lock = asyncio.Lock()
 _async_httpx_client: Optional[httpx.AsyncClient] = None
 _openai_async_client: Optional[openai.AsyncOpenAI] = None
-_gemini_client: Optional[genai.Client] = None
 
 
 async def get_httpx_client() -> httpx.AsyncClient:
@@ -76,25 +73,9 @@ async def get_openai_async_client() -> openai.AsyncOpenAI:
     return _openai_async_client
 
 
-async def get_gemini_client() -> genai.Client:
-    """Get or create global Gemini client with optimized settings."""
-    global _gemini_client
-    async with _clients_lock:
-        if _gemini_client is None:
-            api_key = os.getenv("GEMINI_API_KEY")
-            if not api_key:
-                raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
-            _gemini_client = genai.Client(
-                api_key=api_key,
-                http_options={'timeout': NON_STREAMING_TIMEOUT}
-            )
-            logger.info("Initialized global Gemini client")
-    return _gemini_client
-
-
 async def cleanup_clients():
     """Cleanup function for graceful shutdown of all API clients."""
-    global _async_httpx_client, _openai_async_client, _gemini_client
+    global _async_httpx_client, _openai_async_client
     
     if _async_httpx_client:
         await _async_httpx_client.aclose()
@@ -105,9 +86,7 @@ async def cleanup_clients():
         await _openai_async_client.close()
         _openai_async_client = None
         logger.info("Closed OpenAI async client")
-    
-    _gemini_client = None
-    
+        
     logger.info("All API clients cleaned up successfully")
 
 
@@ -326,51 +305,6 @@ async def stream_openai_response(messages: List[dict], model: str = "gpt-4o-mini
     except Exception as e:
         logger.error(f"OpenAI stream failed: {e}", exc_info=True)
         yield "Error: Failed to get response."
-
-
-async def stream_gemini_response(messages: List[dict], model: str = "gemini-2.0-flash") -> AsyncGenerator[str, None]:
-    """Stream Gemini response using cached client with optimized error handling."""
-    try:
-        client = await get_gemini_client()
-
-        gemini_contents = []
-        system_instruction = None
-
-        for msg in messages:
-            role = msg.get("role")
-            content = msg.get("content")
-            
-            if role == "system":
-                system_instruction = content
-            elif role == "user":
-                gemini_contents.append(
-                    types.Content(role="user", parts=[types.Part.from_text(text=content)])
-                )
-            elif role == "assistant":
-                gemini_contents.append(
-                    types.Content(role="model", parts=[types.Part.from_text(text=content)])
-                )
-
-        # Generate stream
-        stream = await client.aio.models.generate_content_stream(
-            model=model,
-            contents=gemini_contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                temperature=0.2
-            )
-        )
-
-        async for chunk in stream:
-            if chunk.text:
-                yield chunk.text
-
-    except asyncio.TimeoutError:
-        logger.error("Gemini stream timeout")
-        yield "Error: Request timed out."
-    except Exception as e:
-        logger.error(f"Gemini stream failed: {e}", exc_info=True)
-        yield "Error: Failed to get response from language model."
 
 
 async def extract_topics_from_text(text: str) -> List[str]:

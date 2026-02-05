@@ -18,7 +18,7 @@ load_dotenv()
 # --- Configuration ---
 CHUNK_SIZE = 300
 OVERLAP_SIZE = 50
-TOP_K = 6
+TOP_K = 10
 EMBEDDING_MODEL_NAME = "intfloat/e5-large-v2"
 hf_token = os.getenv("HF_TOKEN", "").strip()   
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt", ".html"}
@@ -28,11 +28,14 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "llama-3.3-70b-versatile"
 OPENAI_CHAT_MODEL = "gpt-4o-search-preview"
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 BASE_URL = os.getenv("BASE_URL", "https://spikedai-production-application-822359826336.us-central1.run.app").strip()
 CHUNK_INSERT_BATCH_SIZE = 100
 DEFAULT_TEST_USER_ID = "fd3ff615-b248-4e8f-84f1-ff458bf30d48"
 APP_ENV = os.getenv("APP_ENV", "production")
+
+# JWT Configuration
+SUPABASE_JWT_SECRET = os.getenv("SUPABASE_JWT_SECRET", "").strip() or None
+JWT_CACHE_TTL = int(os.getenv("JWT_CACHE_TTL", "300"))  # 5 minutes default
 
 
 # --- Global State & Clients ---
@@ -79,6 +82,21 @@ def init_tesseract():
     if tesseract_cmd:
         pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
         logger.info(f"Tesseract executable path set to: {tesseract_cmd}")
+
+def init_jwt_authentication():
+    """
+    Initialize JWT authentication system.
+    Supports ECC (ES256) keys via JWKS and optionally legacy HS256.
+    """
+    from core.auth import init_jwt_auth
+    
+    supabase_url = os.getenv("SUPABASE_URL")
+    if not supabase_url:
+        logger.warning("JWT authentication not initialized: Missing SUPABASE_URL")
+        return
+    
+    init_jwt_auth(supabase_url, SUPABASE_JWT_SECRET, JWT_CACHE_TTL)
+    logger.info("JWT authentication initialized.")
 
 def close_clients():
     """Placeholder for any client cleanup logic."""

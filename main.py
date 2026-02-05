@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from services.ai_helpers import cleanup_clients
 
 from core.config import (
+    init_jwt_authentication,
     init_gcs_client,
     init_supabase_client,
     init_embedding_model,
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
     logger.info("API Lifespan: Startup sequence initiated.")
     try:
         # Initialize synchronous clients
+        init_jwt_authentication()
         init_supabase_client()
         init_gcs_client()
         init_tesseract()

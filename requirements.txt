@@ -13,9 +13,13 @@ python-dotenv
 # Cloud Services & DB
 supabase
 google-cloud-storage
+python-jose[cryptography]==3.3.0
+cryptography>=41.0.0
+ecdsa>=0.18.0
 
 # AI & Machine Learning
 openai
+google-generativeai
 torch==2.2.2+cpu
 torchvision==0.17.2+cpu
 torchaudio==2.2.2+cpu

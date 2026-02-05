@@ -8,7 +8,7 @@ import openai
 from fastapi import APIRouter, Depends, HTTPException
 
 from core.config import get_g_vars, OPENAI_CHAT_MODEL
-from core.dependencies import get_user_id_from_token, get_current_user_settings
+from core.dependencies import get_user_id_from_token, get_current_user_settings, _SETTINGS_CACHE
 from core.prompts import COMPANY_DOMAINS_SYSTEM_PROMPT
 from models.schemas import SettingsModel, CompanyDomainsRequest, CompanyDomainsResponse
 from services.ai_helpers import get_openai_async_client, parse_json_from_llm_response
@@ -80,6 +80,8 @@ async def update_settings(
         update_data["company_url"] = settings.company_url
 
     supabase.table("user_configs").upsert(update_data, on_conflict="user_id").execute()
+    
+    _SETTINGS_CACHE.pop(user_id, None)
 
     return settings
 
