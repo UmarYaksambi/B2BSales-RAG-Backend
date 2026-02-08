@@ -7,7 +7,7 @@ from typing import List, AsyncGenerator, Any, cast, Optional
 
 import httpx
 import numpy as np
-import openai
+from openai import AsyncOpenAI
 import torch
 from fastapi import HTTPException
 
@@ -25,7 +25,7 @@ MAX_CONNECTIONS = 200
 # --- Global Clients (Singleton Pattern with Thread Safety) ---
 _clients_lock = asyncio.Lock()
 _async_httpx_client: Optional[httpx.AsyncClient] = None
-_openai_async_client: Optional[openai.AsyncOpenAI] = None
+_openai_async_client: Optional[AsyncOpenAI] = None
 
 
 async def get_httpx_client() -> httpx.AsyncClient:
