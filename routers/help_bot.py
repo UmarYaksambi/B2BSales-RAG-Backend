@@ -21,8 +21,69 @@ router = APIRouter(prefix="/help", tags=["HelpBot"])
 # --- Helper Functions ---
 
 def recursive_chunk_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> List[str]:
-    # ... (Keep existing recursive_chunk_text logic as it is a utility)
-    pass
+    """
+    Recursively splits text to respect chunk limits while preserving context.
+    """    
+    def recursive_chunk_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> List[str]:
+
+        if not text:
+            return []
+
+        separators = ["\n\n", "\n", ". ", " ", ""]
+
+        if len(text) <= chunk_size:
+            return [text]
+
+        separator = ""
+        for sep in separators:
+            if sep in text:
+                separator = sep
+                break
+
+        splits = text.split(separator) if separator else list(text)
+
+        final_chunks = []
+        current_chunk = []
+        current_len = 0
+
+        for split in splits:
+            split_len = len(split)
+
+            if split_len > chunk_size:
+                if current_chunk:
+                    final_chunks.append(separator.join(current_chunk))
+                    current_chunk = []
+                    current_len = 0
+
+                sub = recursive_chunk_text(split, chunk_size, chunk_overlap)
+                final_chunks.extend(sub)
+                continue
+
+            if current_len + split_len + len(separator) > chunk_size:
+                full_chunk = separator.join(current_chunk)
+                final_chunks.append(full_chunk)
+
+                overlap_len = 0
+                new_buffer = []
+
+                for segment in reversed(current_chunk):
+                    if overlap_len + len(segment) < chunk_overlap:
+                        new_buffer.insert(0, segment)
+                        overlap_len += len(segment)
+                    else:
+                        break
+
+                current_chunk = new_buffer
+                current_len = sum(len(s) + len(separator) for s in new_buffer)
+
+            current_chunk.append(split)
+            current_len += split_len + len(separator)
+
+        if current_chunk:
+            final_chunks.append(separator.join(current_chunk))
+
+        return final_chunks
+
 
 # --- INDEX ENDPOINT --- #
 
@@ -106,7 +167,33 @@ async def chat_with_help_bot(request: HelpChatRequest):
     )
 
     # 3. Prepare Messages
-    system_prompt = "..." # (Keep existing system prompt)
+    system_prompt = """
+You are the SpikedAI Admin Assistant.
+
+RULES:
+- Output valid Markdown only
+- Keep answers CONCISE and direct
+- Include only relevant sections from the following:
+
+1. One sentence overview (no heading) - if needed
+
+2. **Steps:** (only if there are actions to take)
+   1. First action (1-2 sentences)
+   2. Second action (1-2 sentences)
+   3. Continue as needed
+
+3. **Details:** (only if additional context is helpful)
+   - Key point with **bold** for emphasis
+   - Additional context with *italics* where helpful
+   - Only essential information
+
+4. **Note:** / **Best Practices:** / **Caution:** (only if relevant)
+   Add warnings, best practices, or important caveats
+
+- If information isn't in the documentation, state: "Information not found in documentation. Please contact support at _dev@spiked.ai_."
+- No extra commentary or explanations beyond these sections
+- Omit any section that doesn't add value to the answer
+"""
 
     messages = [{"role": "system", "content": system_prompt}]
     if request.history:

@@ -18,7 +18,7 @@ cryptography>=41.0.0
 ecdsa>=0.18.0
 
 # AI & Machine Learning
-openai
+openai>=1.0.0
 google-generativeai
 torch==2.2.2+cpu
 torchvision==0.17.2+cpu
