@@ -5,6 +5,7 @@ import json
 import logging
 
 import openai
+from openai._exceptions import APIError, RateLimitError, APIConnectionError
 from fastapi import APIRouter, Depends, HTTPException
 
 from core.config import get_g_vars, OPENAI_CHAT_MODEL
@@ -121,7 +122,7 @@ async def get_company_domains(
             sub_domains=response_data.get("sub_domains", "")
         )
         
-    except openai.APITimeoutError:
+    except APIConnectionError as e:
         logger.error("OpenAI API timeout in get_company_domains")
         raise HTTPException(status_code=504, detail="Request to AI model timed out")
     except openai.APIError as e:

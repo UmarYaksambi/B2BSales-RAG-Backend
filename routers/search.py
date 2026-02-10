@@ -4,6 +4,7 @@ import logging
 from urllib.parse import quote
 
 import openai
+from openai._exceptions import APIError, RateLimitError, APIConnectionError
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import StreamingResponse
 
@@ -239,7 +240,7 @@ async def ask_beyond(
         
         return AskBeyondResponse(answer=answer.strip(), question=question)
         
-    except openai.APITimeoutError:
+    except APIConnectionError:
         logger.error("OpenAI API call timeout in ask_beyond")
         raise HTTPException(status_code=504, detail="The request to the AI model timed out.")
     except openai.APIError as e:

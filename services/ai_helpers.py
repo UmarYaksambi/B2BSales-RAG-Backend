@@ -8,6 +8,8 @@ from typing import List, AsyncGenerator, Any, cast, Optional
 import httpx
 import numpy as np
 from openai import AsyncOpenAI
+from openai._exceptions import APIError, RateLimitError, APIConnectionError
+from openai.types.chat import ChatCompletionMessageParam
 import torch
 from fastapi import HTTPException
 
@@ -53,7 +55,7 @@ async def get_httpx_client() -> httpx.AsyncClient:
     return _async_httpx_client
 
 
-async def get_openai_async_client() -> openai.AsyncOpenAI:
+async def get_openai_async_client() -> AsyncOpenAI:
     """Get or create global OpenAI async client with retry logic."""
     global _openai_async_client
     async with _clients_lock:
@@ -61,7 +63,7 @@ async def get_openai_async_client() -> openai.AsyncOpenAI:
             api_key = os.getenv("OPENAI_API_KEY")
             if not api_key:
                 raise RuntimeError("OPENAI_API_KEY environment variable is not set.")
-            _openai_async_client = openai.AsyncOpenAI(
+            _openai_async_client = AsyncOpenAI(
                 api_key=api_key,
                 timeout=httpx.Timeout(
                     timeout=NON_STREAMING_TIMEOUT,
@@ -126,6 +128,34 @@ async def get_embeddings(texts: List[str]) -> np.ndarray:
     embeddings = average_pool(outputs.last_hidden_state, batch_dict['attention_mask'])
     embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
     return embeddings.cpu().numpy().astype(np.float32)
+
+
+async def match_help_documents(
+    query: str,
+    supabase,
+    *,
+    match_threshold: float = 0.75,
+    match_count: int = 3,
+):
+    """
+    Semantic vector search over help_documents using Supabase RPC.
+    """
+    embeddings = await get_embeddings([f"query: {query}"])
+    if embeddings.size == 0:
+        return []
+
+    rpc_params = {
+        "query_embedding": embeddings[0].tolist(),
+        "match_threshold": match_threshold,
+        "match_count": match_count,
+    }
+
+    try:
+        result = supabase.rpc("match_help_documents", rpc_params).execute()
+        return result.data or []
+    except Exception as e:
+        logger.error(f"match_help_documents failed: {e}", exc_info=True)
+        return []
 
 
 async def stream_groq_response(messages: List[dict]) -> AsyncGenerator[str, None]:
@@ -269,10 +299,10 @@ async def call_openai_llm(prompt: str, system_prompt: Optional[str] = None,
             raise HTTPException(status_code=502, detail="The AI model returned no content.")
         return content
         
-    except openai.APITimeoutError:
+    except APIConnectionError:
         logger.error("OpenAI LLM call timeout")
         raise HTTPException(status_code=504, detail="The request to the AI model timed out.")
-    except openai.APIError as e:
+    except APIError as e:
         logger.error(f"OpenAI API error: {e}", exc_info=True)
         raise HTTPException(status_code=502, detail=f"The AI model service returned an error: {e}")
     except Exception as e:
@@ -280,28 +310,31 @@ async def call_openai_llm(prompt: str, system_prompt: Optional[str] = None,
         raise HTTPException(status_code=502, detail=f"The AI model service returned an error: {e}")
 
 
-async def stream_openai_response(messages: List[dict], model: str = "gpt-4o-mini") -> AsyncGenerator[str, None]:
-    """Stream OpenAI response using async client with proper error handling."""
+async def stream_openai_response(
+    messages: List[ChatCompletionMessageParam],
+    model: str = "gpt-4o-mini"
+) -> AsyncGenerator[str, None]:
+    """Stream OpenAI response using async client (SDK v2 compatible)."""
     client = await get_openai_async_client()
-    
+
     try:
-        stream = await client.chat.completions.create(
+        async with client.chat.completions.stream(
             model=model,
             messages=messages,
-            stream=True,
-            timeout=STREAMING_TIMEOUT
-        )
-        
-        async for chunk in stream:
-            if chunk.choices and (content := chunk.choices[0].delta.content):
-                yield content
-                
-    except openai.APITimeoutError:
+            timeout=STREAMING_TIMEOUT,
+        ) as stream:
+            async for event in stream:
+                if event.type == "content.delta":
+                    yield event.delta
+
+    except APIConnectionError:
         logger.error("OpenAI stream timeout")
         yield "Error: Request timed out."
-    except openai.APIError as e:
+
+    except APIError as e:
         logger.error(f"OpenAI API error: {e}")
         yield "Error: Service unavailable."
+
     except Exception as e:
         logger.error(f"OpenAI stream failed: {e}", exc_info=True)
         yield "Error: Failed to get response."
