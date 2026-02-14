@@ -82,6 +82,7 @@ class CompanyDomainsResponse(BaseModel):
 
 class FollowupRequest(BaseModel):
     question: str
+    context_hash: str
 
 class FollowupQuestions(BaseModel):
     sales_followup: List[str] = Field(..., alias="salesFollowupQuestions")

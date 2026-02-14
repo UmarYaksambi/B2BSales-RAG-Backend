@@ -122,26 +122,42 @@ async def chat_with_help_bot(request: HelpChatRequest):
         query=request.message,
         supabase=supabase,
         match_threshold=0.75,
-        match_count=3,
+        match_count=10,
+    )
+
+    if not context_chunks:
+        return {
+            "message": "Information not found in documentation. Please contact support at _dev@spiked.ai_."
+        }
+    
+    context_chunks = sorted(
+        context_chunks,
+        key=lambda c: request.message.lower() in c["content"].lower(),
+        reverse=True
     )
 
     context_str = "\n\n".join(
-        f"Source ({c['metadata']['source']}): {c['content']}"
+        f"---\nSource: {c['metadata']['source']}\n{c['content']}\n"
         for c in context_chunks
         if c.get("content")
     )
 
-    if len(context_str) > 6000:
-        context_str = context_str[:6000]
+    if len(context_str) > 40000:
+        context_str = context_str[:40000]
 
     # 2. System Prompt
     system_prompt = """
 You are the SpikedAI Admin Assistant.
 
+You MUST answer using the provided context.
+Do NOT say information is missing.
+Extract and structure the most relevant instructions or explanations available.
+If the answer is incomplete, provide the best possible guidance based strictly on the context.
+
 RULES:
 - Output valid Markdown only
 - Keep answers CONCISE and direct
-- Include only relevant sections from the following:
+- Include only relevant sections from the following format:
 
 1. One sentence overview (no heading) - if needed
 
@@ -154,9 +170,8 @@ RULES:
 
 4. **Note:** / **Best Practices:** / **Caution:** (only if relevant)
 
-- If information is missing, say:
-  "Information not found in documentation. Please contact support at _dev@spiked.ai_."
-- No extra commentary
+Use semantically related content even if it is not an exact question match.
+Do not add commentary outside the required structure.
 """
 
     messages: List[ChatCompletionMessageParam] = [

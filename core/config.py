@@ -18,7 +18,7 @@ load_dotenv()
 # --- Configuration ---
 CHUNK_SIZE = 300
 OVERLAP_SIZE = 50
-TOP_K = 10
+TOP_K = 6
 EMBEDDING_MODEL_NAME = "intfloat/e5-large-v2"
 hf_token = os.getenv("HF_TOKEN", "").strip()   
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt", ".html"}

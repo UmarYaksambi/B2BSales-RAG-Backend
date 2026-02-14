@@ -159,42 +159,59 @@ async def match_help_documents(
 
 
 async def stream_groq_response(messages: List[dict]) -> AsyncGenerator[str, None]:
-    """Stream Groq response with optimized connection reuse and error handling."""
     client = await get_httpx_client()
-    
+
+    yield ""
+    await asyncio.sleep(0)
+
     try:
         async with client.stream(
-            "POST", 
+            "POST",
             GROQ_API_URL,
             headers={
                 "Authorization": f"Bearer {GROQ_API_KEY}",
                 "Content-Type": "application/json",
-                "Connection": "keep-alive"
+                "Connection": "keep-alive",
             },
             json={
                 "model": GROQ_MODEL,
                 "messages": messages,
                 "temperature": 0.2,
                 "stream": True,
-                "stream_options": {"include_usage": False}  # Reduce payload size
+                "stream_options": {"include_usage": False},
             },
-            timeout=STREAMING_TIMEOUT
+            timeout=STREAMING_TIMEOUT,
         ) as response:
             response.raise_for_status()
-            
-            async for line in response.aiter_lines():
-                if line.startswith("data: "):
-                    data = line[6:]
-                    if data == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data)
-                        # Optimized nested dict access
-                        if content := chunk.get('choices', [{}])[0].get('delta', {}).get('content'):
-                            yield content
-                    except (json.JSONDecodeError, IndexError, KeyError):
+
+            buffer = b""
+
+            async for chunk in response.aiter_bytes():
+                buffer += chunk
+
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+
+                    if not line.startswith(b"data:"):
                         continue
-                        
+
+                    payload = line[5:].strip()
+
+                    if payload == b"[DONE]":
+                        return
+
+                    try:
+                        data = json.loads(payload)
+                        content = (
+                            data.get("choices", [{}])[0]
+                            .get("delta", {})
+                            .get("content")
+                        )
+                        if content:
+                            yield content
+                    except Exception:
+                        continue
+
     except httpx.TimeoutException:
         logger.error("Groq request timeout")
         yield "Error: Request timed out."
