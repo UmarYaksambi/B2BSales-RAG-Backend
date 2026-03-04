@@ -285,23 +285,29 @@ async def get_source_chunks(
     page_size: int = 20,
     user_id: str = Depends(get_user_id_from_token)
 ):
-    """
-    Retrieves all chunks for all sources owned by the user, with pagination.
-    """
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
 
     offset = (page - 1) * page_size
 
-    response = supabase.rpc(
-        'get_chunks_by_user', {
-            'p_user_id': user_id,
-            'p_limit': page_size,
-            'p_offset': offset
-        }
-    ).execute()
+    source_check = (
+        supabase.table("sources")
+        .select("id")
+        .eq("id", source_id)
+        .eq("user_id", user_id)
+        .single()
+        .execute()
+    )
 
-    if not response.data:
-        return []
+    if not source_check.data:
+        raise HTTPException(status_code=404, detail="Source not found")
 
-    return response.data
+    response = (
+        supabase.table("chunks")
+        .select("id, source_id, content, created_at, chunk_metadata")
+        .eq("source_id", source_id)
+        .range(offset, offset + page_size - 1)
+        .execute()
+    )
+
+    return response.data or []
