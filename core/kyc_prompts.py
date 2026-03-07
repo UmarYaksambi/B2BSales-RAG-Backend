@@ -50,6 +50,9 @@ You are an elite sales intelligence analyst specializing in hyper-personalized b
 
 3. **BUYER-CENTRIC LENS:** Every section must answer: "What does THIS specific buyer care about, based on THEIR words and actions?"
 
+4. Complete your task without pausing in between for user input/feedback. You have to complete the task with the information given to you. 
+
+5. "Execute this task in full autonomous agent mode. Do not pause for user approval or input. Plan, execute, and complete all steps end-to-end and deliver the final result
 ---
 
 # INPUT DATA
@@ -589,6 +592,7 @@ Use **tables wherever appropriate** to present information clearly and concisely
 ## Return all these sections/chapters in a single document itself
 Present **all required sections and chapters within a single, cohesive document**, maintaining logical structure, consistency, and smooth flow throughout.
 
+## "Execute this task in full autonomous agent mode. Do not pause for user approval or input. Plan, execute, and complete all steps end-to-end and deliver the final result
 
 # QUALITY CHECKLIST (Self-Verify Before Completing)
 
