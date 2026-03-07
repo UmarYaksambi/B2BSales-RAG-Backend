@@ -74,7 +74,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Sources, X-Context-Hash"],
+    expose_headers=["X-Sources, X-Context-Hash, X-Cognitive-Key"],
 )
 
 # --- API Routers ---

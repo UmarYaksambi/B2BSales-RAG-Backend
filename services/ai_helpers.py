@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 # --- Production-Grade Configuration ---
 STREAMING_TIMEOUT = 30.0
-NON_STREAMING_TIMEOUT = 10.0
+NON_STREAMING_TIMEOUT = 30.0
 CONNECT_TIMEOUT = 5.0
 MAX_KEEPALIVE = 50
 MAX_CONNECTIONS = 200

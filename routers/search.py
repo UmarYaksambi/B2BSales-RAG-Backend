@@ -3,6 +3,7 @@ import json
 import logging
 import hashlib
 from urllib.parse import quote
+import time
 
 import openai
 from openai._exceptions import APIError, RateLimitError, APIConnectionError
@@ -24,8 +25,8 @@ from services.ai_helpers import (
     get_embeddings,
     stream_groq_response,
     call_groq_llm,
-    stream_openai_response,
-    get_openai_async_client
+    get_openai_async_client,
+    call_openai_llm
 )
 
 logger = logging.getLogger(__name__)
@@ -34,33 +35,28 @@ router = APIRouter(tags=["Search AI"])
 
 _CONTEXT_CACHE = {}
 
-def store_context(context_hash: str, context_text: str, sources: list):
-    _CONTEXT_CACHE[context_hash] = {
-        "context": context_text,
-        "sources": sources
-    }
+_COGNITIVE_CACHE = {}
+_COGNITIVE_TASKS = {}
+_COGNITIVE_LOCK = asyncio.Lock()
 
-def get_context(context_hash: str):
-    return _CONTEXT_CACHE.get(context_hash)
+COGNITIVE_TTL_SECONDS = 300
 
+def cleanup_expired_cognitive():
+    now = time.time()
+    expired = [
+        key for key, val in _COGNITIVE_CACHE.items()
+        if now - val.get("ts", now) > COGNITIVE_TTL_SECONDS
+    ]
+    for key in expired:
+        _COGNITIVE_CACHE.pop(key, None)
+        _COGNITIVE_TASKS.pop(key, None)
 
-@router.post("/ask")
-async def ask_question(
-    request: AskRequest,
-    user_id: str = Depends(get_user_id_from_token),
-    settings: SettingsModel = Depends(get_current_user_settings)
-):
+async def build_rag_context(question: str, user_id: str):
     g_vars = get_g_vars()
     supabase = g_vars["supabase"]
-    question = request.question.strip()
 
-    if not question:
-        raise HTTPException(status_code=400, detail="Question cannot be empty.")
-
-    # --- Embeddings ---
     query_embedding = await get_embeddings([f"query: {question}"])
 
-    # --- SINGLE RAG CALL ---
     db_response = supabase.rpc(
         "match_chunks",
         {
@@ -72,11 +68,8 @@ async def ask_question(
     ).execute()
 
     if not db_response.data:
-        async def no_docs_stream():
-            yield "I could not find any relevant documents to answer your question."
-        return StreamingResponse(no_docs_stream(), media_type="text/event-stream")
+        return None
 
-    # --- Build Context ---
     context_text = ""
     unique_sources = {}
 
@@ -96,60 +89,244 @@ async def ask_question(
             }
 
     sources_list = list(unique_sources.values())
-    sources_json = json.dumps(sources_list)
-
-    # --- Context Hash + Cache ---
     context_hash = hashlib.sha256(context_text.encode()).hexdigest()
-    store_context(context_hash, context_text, sources_list)
 
-    # --- Sales / Meeting Context ---
+    _CONTEXT_CACHE[context_hash] = {
+        "context": context_text,
+        "sources": sources_list
+    }
+
+    return {
+        "context_text": context_text,
+        "sources": sources_list,
+        "context_hash": context_hash
+    }
+
+def build_cognitive_prompt(settings):
     sales_context_lines = []
+
     if settings.seller_company:
-        sales_context_lines.append(f"- **Seller Company:** {settings.seller_company}")
+        sales_context_lines.append(f"Seller Company: {settings.seller_company}")
     if settings.seller_name:
-        sales_context_lines.append(f"- **Seller Name:** {settings.seller_name}")
+        sales_context_lines.append(f"Seller Representative: {settings.seller_name}")
     if settings.client_company:
-        sales_context_lines.append(f"- **Client Company:** {settings.client_company}")
+        sales_context_lines.append(f"Buyer Company: {settings.client_company}")
     if settings.client_names:
-        sales_context_lines.append(f"- **Client Name(s):** {settings.client_names}")
+        sales_context_lines.append(f"Buyer Stakeholders: {settings.client_names}")
     if settings.products_services:
-        sales_context_lines.append(f"- **Products/Services:** {settings.products_services}")
+        sales_context_lines.append(f"Products/Services Offered: {settings.products_services}")
     if settings.product_domain:
-        sales_context_lines.append(f"- **Product Domain:** {settings.product_domain}")
+        sales_context_lines.append(f"Product Domain: {settings.product_domain}")
 
-    sales_context_str = "\n".join(sales_context_lines)
+    sales_context_str = "\n".join(sales_context_lines) or "N/A"
 
-    system_prompt = SEARCH_SYSTEM_PROMPT
+    keywords_str = settings.strategic_keywords
+    if isinstance(keywords_str, list):
+        keywords_str = ", ".join(keywords_str)
 
-    if (
-        settings.custom_prompt
-        or sales_context_str
-        or settings.executive_snapshot
-        or settings.strategic_keywords
-    ):
-        keywords_str = settings.strategic_keywords
-        if isinstance(keywords_str, list):
-            keywords_str = ", ".join(keywords_str)
-        if not keywords_str:
-            keywords_str = "None"
+    return f"""
+You are SpikedAI — operating as the seller, speaking directly to the buyer in a strategic sales conversation.
 
-        system_prompt = (
-            f"**Sales & Meeting Context:**\n"
-            f"{sales_context_str or 'N/A'}\n\n"
-            f"Use the sales context to better tailor your answers.\n\n"
-            f"**User Instructions:**\n{settings.custom_prompt or 'N/A'}\n\n"
-            f"**Executive Snapshot:**\n{settings.executive_snapshot or 'N/A'}\n\n"
-            f"**Strategic Keywords:** {keywords_str}\n\n"
-            f"**Core Task:**\n{SEARCH_SYSTEM_PROMPT}\n\n"
-            f"Respond strictly in Markdown."
+Your tone should be natural, confident, persuasive, and smooth — not robotic, not overly formal, and never beginning with greetings like "Hello" or "Hi".
+
+This answer must feel like it is coming from the seller ({settings.seller_company or "the seller"}) pitching directly to the buyer ({settings.client_company or "the buyer"}).
+
+It must:
+
+- Be deeply personalized to the buyer’s context
+- Reference the buyer’s priorities, executive snapshot, or strategic keywords naturally
+- Tie every major point back to how it benefits the buyer
+- Demonstrate strategic understanding of the buyer’s challenges
+- Position the seller’s products/services as the solution
+- Show business impact (ROI, efficiency, growth, risk reduction, differentiation, etc.)
+- Include tactical next steps that move the deal forward
+- Feel cohesive and persuasive — like part of a real sales discussion
+- Use clear Markdown structure (headings, bold emphasis, bullet points, sections)
+
+The response can be detailed and substantial.
+
+---
+
+SALES CONTEXT:
+{sales_context_str}
+
+CUSTOM INSTRUCTIONS:
+{settings.custom_prompt or "N/A"}
+
+EXECUTIVE SNAPSHOT (BUYER PRIORITIES):
+{settings.executive_snapshot or "N/A"}
+
+STRATEGIC KEYWORDS:
+{keywords_str or "None"}
+
+---
+
+RESPONSE GUIDELINES:
+
+1. Start naturally — directly addressing the buyer’s situation or priorities.
+2. Explicitly connect the buyer’s goals/challenges to the seller’s offering.
+3. Use examples or scenarios tailored to the buyer’s industry/domain.
+4. Show strategic reasoning:
+   - Why this matters now
+   - What risk exists if nothing changes
+   - How this creates competitive advantage
+5. Show measurable or business-level impact wherever possible.
+6. Provide tactical next steps (e.g., pilot, implementation phase, workshop, stakeholder alignment).
+7. Close with forward momentum, not a generic conclusion.
+8. Never mention that you are an AI.
+9. Never sound like documentation or a generic report.
+
+Make the answer persuasive, structured, and deeply buyer-focused.
+"""
+
+def store_context(context_hash: str, context_text: str, sources: list):
+    _CONTEXT_CACHE[context_hash] = {
+        "context": context_text,
+        "sources": sources
+    }
+
+def get_context(context_hash: str):
+    return _CONTEXT_CACHE.get(context_hash)
+
+async def generate_cognitive_answer(
+    cognitive_key: str,
+    question: str,
+    context_text: str,
+    settings,
+):
+    try:
+        system_prompt = build_cognitive_prompt(settings)
+
+        response = await call_openai_llm(
+            prompt=f"Context:\n{context_text}\n\nQuestion:\n{question}",
+            system_prompt=system_prompt,
+            max_tokens=2000,
         )
 
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {
-            "role": "user",
-            "content": f"Context:\n{context_text}\n\nQuestion: {question}"
+        if not response:
+            raise ValueError("OpenAI returned an empty response")
+
+        _COGNITIVE_CACHE[cognitive_key] = {
+            "status": "done",
+            "answer": response,
+            "ts": time.time()
         }
+
+    except asyncio.TimeoutError as e:
+        logger.error(f"Cognitive generation timeout for key {cognitive_key}", exc_info=True)
+
+        _COGNITIVE_CACHE[cognitive_key] = {
+            "status": "failed",
+            "answer": None,
+            "error": "timeout",
+            "ts": time.time()
+        }
+
+    except RateLimitError as e:
+        logger.error(f"OpenAI rate limit hit for cognitive key {cognitive_key}", exc_info=True)
+
+        _COGNITIVE_CACHE[cognitive_key] = {
+            "status": "failed",
+            "answer": None,
+            "error": "rate_limit",
+            "ts": time.time()
+        }
+
+    except APIConnectionError as e:
+        logger.error(f"OpenAI connection error for cognitive key {cognitive_key}", exc_info=True)
+
+        _COGNITIVE_CACHE[cognitive_key] = {
+            "status": "failed",
+            "answer": None,
+            "error": "connection_error",
+            "ts": time.time()
+        }
+
+    except APIError as e:
+        logger.error(f"OpenAI API error for cognitive key {cognitive_key}: {e}", exc_info=True)
+
+        _COGNITIVE_CACHE[cognitive_key] = {
+            "status": "failed",
+            "answer": None,
+            "error": "api_error",
+            "ts": time.time()
+        }
+
+    except Exception as e:
+        logger.error(f"Unexpected cognitive generation error for key {cognitive_key}: {e}", exc_info=True)
+
+        _COGNITIVE_CACHE[cognitive_key] = {
+            "status": "failed",
+            "answer": None,
+            "error": "unknown_error",
+            "ts": time.time()
+        }
+
+    finally:
+        _COGNITIVE_TASKS.pop(cognitive_key, None)
+
+async def launch_cognitive_background(
+    cognitive_key: str,
+    question: str,
+    context_text: str,
+    settings
+):
+    async with _COGNITIVE_LOCK:
+        if cognitive_key in _COGNITIVE_TASKS:
+            return
+
+        _COGNITIVE_CACHE[cognitive_key] = {
+            "status": "pending",
+            "answer": None,
+            "ts": time.time()
+        }
+
+        task = asyncio.create_task(
+            generate_cognitive_answer(
+                cognitive_key,
+                question,
+                context_text,
+                settings
+            )
+        )
+
+        _COGNITIVE_TASKS[cognitive_key] = task
+
+
+@router.post("/ask/regular")
+async def ask_regular(
+    request: AskRequest,
+    user_id: str = Depends(get_user_id_from_token),
+    settings: SettingsModel = Depends(get_current_user_settings)
+):
+    cleanup_expired_cognitive()
+
+    question = request.question.strip()
+    rag = await build_rag_context(question, user_id)
+
+    if not rag:
+        async def no_docs():
+            yield "I could not find relevant documents."
+        return StreamingResponse(no_docs(), media_type="text/event-stream")
+
+    context_text = rag["context_text"]
+    context_hash = rag["context_hash"]
+    sources_json = json.dumps(rag["sources"])
+
+    cognitive_key = hashlib.sha256(
+        f"{user_id}:{question}:{context_hash}".encode()
+    ).hexdigest()
+
+    await launch_cognitive_background(
+        cognitive_key,
+        question,
+        context_text,
+        settings
+    )
+
+    messages = [
+        {"role": "system", "content": SEARCH_SYSTEM_PROMPT},
+        {"role": "user", "content": f"Context:\n{context_text}\n\nQuestion: {question}"}
     ]
 
     return StreamingResponse(
@@ -158,6 +335,65 @@ async def ask_question(
         headers={
             "X-Sources": sources_json,
             "X-Context-Hash": context_hash,
+            "X-Cognitive-Key": cognitive_key,
+            "X-Accel-Buffering": "no",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive"
+        }
+    )
+
+
+
+@router.post("/ask/handsfree")
+async def ask_handsfree(
+    request: AskRequest,
+    user_id: str = Depends(get_user_id_from_token),
+    settings: SettingsModel = Depends(get_current_user_settings)
+):
+    cleanup_expired_cognitive()
+
+    question = request.question.strip()
+    rag = await build_rag_context(question, user_id)
+
+    if not rag:
+        async def no_docs():
+            yield "No relevant information found."
+        return StreamingResponse(no_docs(), media_type="text/event-stream")
+
+    context_text = rag["context_text"]
+    context_hash = rag["context_hash"]
+    sources_json = json.dumps(rag["sources"])
+
+    cognitive_key = hashlib.sha256(
+        f"{user_id}:{question}:{context_hash}".encode()
+    ).hexdigest()
+
+    await launch_cognitive_background(
+        cognitive_key,
+        question,
+        context_text,
+        settings
+    )
+
+    system_prompt = """
+You are a fast answering assistant.
+Answer in the shortest possible way.
+Maximum 5 sentences.
+No markdown formatting.
+"""
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": f"Context:\n{context_text}\n\nQuestion: {question}"}
+    ]
+
+    return StreamingResponse(
+        stream_groq_response(messages),
+        media_type="text/event-stream",
+        headers={
+            "X-Sources": sources_json,
+            "X-Context-Hash": context_hash,
+            "X-Cognitive-Key": cognitive_key,
             "X-Accel-Buffering": "no",
             "Cache-Control": "no-cache",
             "Connection": "keep-alive"
@@ -250,3 +486,30 @@ async def ask_beyond(
     except Exception as e:
         logger.error(f"An unexpected error occurred in ask_beyond: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="An internal server error occurred.")
+    
+
+@router.get("/cognitive")
+async def get_cognitive(cognitive_key: str):
+    # Strip accidental newline / whitespace
+    cognitive_key = cognitive_key.strip()
+
+    cached = _COGNITIVE_CACHE.get(cognitive_key)
+
+    if not cached:
+        raise HTTPException(status_code=404, detail="Cognitive key not found.")
+
+    if cached["status"] == "done":
+        return {
+            "status": "done",
+            "answer": cached["answer"]
+        }
+
+    if cached["status"] == "failed":
+        return {
+            "status": "failed"
+        }
+
+    # Still pending
+    return {
+        "status": "pending"
+    }
