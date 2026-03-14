@@ -26,7 +26,8 @@ from services.ai_helpers import (
     stream_groq_response,
     call_groq_llm,
     get_openai_async_client,
-    call_openai_llm
+    call_openai_llm,
+    call_gemini_flash_llm
 )
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,71 @@ RESPONSE GUIDELINES:
 Make the answer persuasive, structured, and deeply buyer-focused.
 """
 
+def build_reasoning_sales_prompt(settings):
+
+    sales_context_lines = []
+
+    if settings.seller_company:
+        sales_context_lines.append(f"Seller Company: {settings.seller_company}")
+    if settings.seller_name:
+        sales_context_lines.append(f"Seller Representative: {settings.seller_name}")
+    if settings.client_company:
+        sales_context_lines.append(f"Buyer Company: {settings.client_company}")
+    if settings.client_names:
+        sales_context_lines.append(f"Buyer Stakeholders: {settings.client_names}")
+    if settings.products_services:
+        sales_context_lines.append(f"Products/Services Offered: {settings.products_services}")
+    if settings.product_domain:
+        sales_context_lines.append(f"Product Domain: {settings.product_domain}")
+
+    sales_context_str = "\n".join(sales_context_lines) or "N/A"
+
+    return f"""
+You are SpikedAI — operating as the seller, speaking directly to the buyer in a strategic sales conversation.
+
+Your tone should be natural, confident, persuasive, and smooth — not robotic, not overly formal, and never beginning with greetings like "Hello" or "Hi".
+
+This answer must feel like it is coming from the seller ({settings.seller_company or "the seller"}) pitching directly to the buyer ({settings.client_company or "the buyer"}).
+
+
+--------------------------------
+SALES CONTEXT
+--------------------------------
+{sales_context_str}
+
+--------------------------------
+REASONING PROCESS
+--------------------------------
+
+Step 1 — Identify the buyer's goal or challenge.
+
+Step 2 — Extract relevant facts from the context.
+
+Step 3 — Reason step-by-step about how the seller’s offering helps.
+
+Step 4 — Determine the business value for the buyer.
+
+--------------------------------
+RRESPONSE GUIDELINES
+--------------------------------
+
+1. Start naturally — directly addressing the buyer’s situation or priorities.
+2. Explicitly connect the buyer’s goals/challenges to the seller’s offering.
+3. Be deeply personalized to the buyer’s context, reference the buyer’s priorities, executive snapshot, or strategic keywords naturally
+4. Use examples or scenarios tailored to the buyer’s industry/domain.
+5. Show strategic reasoning:
+   - Why this matters now
+   - What risk exists if nothing changes
+   - How this creates competitive advantage
+6. Show measurable or business-level impact wherever possible.
+7. Provide tactical next steps (e.g., pilot, implementation phase, workshop, stakeholder alignment).
+8. Close with forward momentum, not a generic conclusion.
+9. Never mention that you are an AI.
+10. Never sound like documentation or a generic report.
+
+Make the answer persuasive, structured, and deeply buyer-focused.
+"""
+
 def store_context(context_hash: str, context_text: str, sources: list):
     _CONTEXT_CACHE[context_hash] = {
         "context": context_text,
@@ -195,12 +261,13 @@ async def generate_cognitive_answer(
     settings,
 ):
     try:
-        system_prompt = build_cognitive_prompt(settings)
+        system_prompt = build_reasoning_sales_prompt(settings)
 
-        response = await call_openai_llm(
+        context_text = context_text[:12000]
+
+        response = await call_gemini_flash_llm(
             prompt=f"Context:\n{context_text}\n\nQuestion:\n{question}",
-            system_prompt=system_prompt,
-            max_tokens=2000,
+            system_prompt=system_prompt
         )
 
         if not response:
@@ -324,8 +391,10 @@ async def ask_regular(
         settings
     )
 
+    system_prompt = build_cognitive_prompt(settings)
+
     messages = [
-        {"role": "system", "content": SEARCH_SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": f"Context:\n{context_text}\n\nQuestion: {question}"}
     ]
 

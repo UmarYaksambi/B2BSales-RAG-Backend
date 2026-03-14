@@ -12,6 +12,7 @@ from openai._exceptions import APIError, RateLimitError, APIConnectionError
 from openai.types.chat import ChatCompletionMessageParam
 import torch
 from fastapi import HTTPException
+import google.generativeai as genai
 
 from core.config import get_g_vars, GROQ_API_URL, GROQ_API_KEY, GROQ_MODEL, OPENAI_CHAT_MODEL
 
@@ -28,6 +29,7 @@ MAX_CONNECTIONS = 200
 _clients_lock = asyncio.Lock()
 _async_httpx_client: Optional[httpx.AsyncClient] = None
 _openai_async_client: Optional[AsyncOpenAI] = None
+_gemini_model = None
 
 
 async def get_httpx_client() -> httpx.AsyncClient:
@@ -74,6 +76,29 @@ async def get_openai_async_client() -> AsyncOpenAI:
             logger.info("Initialized global OpenAI async client with retry logic")
     return _openai_async_client
 
+async def get_gemini_model():
+    global _gemini_model
+
+    async with _clients_lock:
+        if _gemini_model is None:
+            api_key = os.getenv("GEMINI_API_KEY")
+            if not api_key:
+                raise RuntimeError("GEMINI_API_KEY not set")
+
+            genai.configure(api_key=api_key)
+
+            _gemini_model = genai.GenerativeModel(
+                "gemini-3-flash-preview",
+                generation_config={
+                    "temperature": 0.1,
+                    "top_p": 0.9,
+                    "max_output_tokens": 2000
+                }
+            )
+
+            logger.info("Gemini Flash client initialized")
+
+    return _gemini_model
 
 async def cleanup_clients():
     """Cleanup function for graceful shutdown of all API clients."""
@@ -401,3 +426,25 @@ If no products or services are mentioned, return an empty JSON array [].
     except Exception as e:
         logger.error(f"Failed to extract topics: {e}")
         return []
+    
+async def call_gemini_flash_llm(prompt: str, system_prompt: str | None = None) -> str:
+    model = await get_gemini_model()
+
+    full_prompt = prompt
+    if system_prompt:
+        full_prompt = f"{system_prompt}\n\n{prompt}"
+
+    try:
+        response = await asyncio.to_thread(
+            model.generate_content,
+            full_prompt
+        )
+
+        if not response or not response.text:
+            raise HTTPException(status_code=502, detail="Gemini returned empty response")
+
+        return response.text.strip()
+
+    except Exception as e:
+        logger.error(f"Gemini Flash call failed: {e}", exc_info=True)
+        raise HTTPException(status_code=502, detail="Gemini API error")

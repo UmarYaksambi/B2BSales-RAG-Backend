@@ -24,6 +24,7 @@ hf_token = os.getenv("HF_TOKEN", "").strip()
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".ppt", ".html"}
 GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME", "").strip()
 GCS_DOCS_PREFIX = "documents/"
+GEMINI_FLASH_MODEL = "gemini-3-flash-preview"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "llama-3.3-70b-versatile"
