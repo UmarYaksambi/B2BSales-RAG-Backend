@@ -201,7 +201,7 @@ async def stream_groq_response(messages: List[dict]) -> AsyncGenerator[str, None
             json={
                 "model": GROQ_MODEL,
                 "messages": messages,
-                "temperature": 0.2,
+                "temperature": 0.1,
                 "stream": True,
                 "stream_options": {"include_usage": False},
             },
@@ -388,7 +388,7 @@ async def extract_topics_from_text(text: str) -> List[str]:
 """
 You are an information extraction system.
 
-Your task is to identify and extract ALL products, services, offerings, or solutions
+Your task is to identify and extract the most prominent products, services, offerings, or solutions
 explicitly mentioned in the provided document.
 
 Extraction rules:
@@ -401,12 +401,13 @@ Extraction rules:
 - Preserve the original wording used in the document.
 - Do NOT summarize or describe the items.
 - Do NOT include company names unless they are part of the product/service name.
+- LIMIT your extraction to a MAXIMUM of 10 items, but fewer are highly recommended. Prioritize only the most central or frequently mentioned offerings.
 
 Output format:
-Return a JSON array of strings.
+Return a JSON object containing a single key "topics". The value must be an array of strings representing the extracted items (maximum 6). 
 Each string must be the exact name or phrase used in the document.
 
-If no products or services are mentioned, return an empty JSON array [].
+If no products or services are mentioned, return {"topics": []}.
 """
     )
     
@@ -422,7 +423,8 @@ If no products or services are mentioned, return an empty JSON array [].
     try:
         data = parse_json_from_llm_response(response)
         topics = data.get("topics", [])
-        return topics[:6]  # Ensure max 6
+        print("Extracted topics:", topics)
+        return topics[:10]  # Ensure max 6
     except Exception as e:
         logger.error(f"Failed to extract topics: {e}")
         return []
