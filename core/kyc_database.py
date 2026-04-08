@@ -3,13 +3,59 @@ Database helper functions for KYC profile Supabase operations.
 """
 import logging
 import asyncio
+import time
 from typing import Optional, Dict, Any
 from fastapi import Request, HTTPException
 from datetime import datetime
+import httpx
+from jose import jwt
 
-from core.config import get_g_vars, APP_ENV, DEFAULT_TEST_USER_ID
+from core.config import (
+    get_g_vars,
+    APP_ENV,
+    DEFAULT_TEST_USER_ID,
+    SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY,
+)
 
 logger = logging.getLogger(__name__)
+
+_MFA_ENROLLMENT_CACHE = {}
+_MFA_ENROLLMENT_CACHE_TTL = 300
+
+
+async def _user_has_verified_totp(user_id: str) -> bool:
+    now = time.time()
+    cached = _MFA_ENROLLMENT_CACHE.get(user_id)
+    if cached and now - cached["ts"] < _MFA_ENROLLMENT_CACHE_TTL:
+        return cached["has_totp"]
+
+    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+        return False
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(
+                f"{SUPABASE_URL}/auth/v1/admin/users/{user_id}",
+                headers={
+                    "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
+                    "apikey": SUPABASE_SERVICE_ROLE_KEY,
+                },
+            )
+            response.raise_for_status()
+
+        user_payload = response.json() or {}
+        factors = user_payload.get("factors", [])
+        has_totp = any(
+            (factor.get("factor_type") == "totp" or factor.get("type") == "totp")
+            and factor.get("status") == "verified"
+            for factor in factors
+        )
+        _MFA_ENROLLMENT_CACHE[user_id] = {"has_totp": has_totp, "ts": now}
+        return has_totp
+    except Exception as e:
+        logger.warning(f"Could not determine MFA enrollment for user {user_id}: {e}")
+        return False
 
 
 async def get_user_id_from_token(request: Request) -> str:
@@ -35,6 +81,20 @@ async def get_user_id_from_token(request: Request) -> str:
         user_response = await asyncio.to_thread(supabase.auth.get_user, token)
         if not user_response.user:
             raise HTTPException(status_code=401, detail="Invalid or expired token.")
+
+        claims = jwt.get_unverified_claims(token)
+        aal = claims.get("aal", "aal1")
+
+        if aal != "aal2":
+            has_verified_totp = await _user_has_verified_totp(user_response.user.id)
+            if has_verified_totp:
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "code": "MFA_REQUIRED",
+                        "message": "MFA verification required for this session.",
+                    },
+                )
 
         return user_response.user.id
     except Exception as e:

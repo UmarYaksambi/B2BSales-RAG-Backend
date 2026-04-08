@@ -33,6 +33,12 @@ BASE_URL = os.getenv("BASE_URL", "https://spikedai-production-application-822359
 CHUNK_INSERT_BATCH_SIZE = 100
 DEFAULT_TEST_USER_ID = "fd3ff615-b248-4e8f-84f1-ff458bf30d48"
 APP_ENV = os.getenv("APP_ENV", "production")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = (
+    os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    or os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+    or os.getenv("SUPABASE_KEY", "").strip()
+)
 
 # JWT Configuration
 SUPABASE_JWT_SECRET = os.getenv("SUPABASE_JWT_SECRET", "").strip() or None
