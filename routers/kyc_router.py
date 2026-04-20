@@ -6,7 +6,7 @@ from datetime import datetime
 
 from models.kyc_models import ProfileRequest, JobResponse, JobStatusResponse, SummarizeResponse, ProfileRequestV2, JobStatusResponseV2
 from services.kyc_services import summarize_content, process_profile_v2
-from core.kyc_database import get_user_id_from_token, get_user_profiles, get_profile_by_job_id, upsert_user_config
+from core.kyc_database import get_user_id_from_token, get_user_profiles, get_profile_by_job_id, upsert_user_config, check_and_increment_kyc_count
 
 # Initialize APIRouter
 router = APIRouter(
@@ -32,6 +32,13 @@ async def start_profile_generation_v2(
 
     # Extract user_id from JWT token (ADD THIS)
     user_id = await get_user_id_from_token(request)
+
+    # Check kyc_count before proceeding
+    if not await check_and_increment_kyc_count(user_id):
+        raise HTTPException(
+            status_code=429, 
+            detail="KYC profile generation limit reached. Please upgrade your tier to continue generating profiles."
+        )
 
     # Upsert user_configs table with seller and buyer information
     try:

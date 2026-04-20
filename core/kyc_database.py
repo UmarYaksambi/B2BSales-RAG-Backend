@@ -237,6 +237,7 @@ async def upsert_user_config(
             "company_url": seller_website,
             "client_names": buyer_name,
             "client_company": buyer_company,
+            "kyc_count": 0,  # Initialize kyc_count for new users
             "updated_at": datetime.utcnow().isoformat()
         }
 
@@ -258,3 +259,56 @@ async def upsert_user_config(
     except Exception as e:
         logger.error(f"Failed to upsert user_configs: {e}", exc_info=True)
         raise Exception(f"User configs upsert failed: {str(e)}")
+
+
+async def check_and_increment_kyc_count(user_id: str) -> bool:
+    """
+    Check if kyc_count < 3, and if so, increment it.
+    
+    Args:
+        user_id: The authenticated user's ID
+    
+    Returns:
+        True if count is < 3 and increment succeeded, False otherwise
+        
+    Raises:
+        Exception if database operation fails
+    """
+    g_vars = get_g_vars()
+    supabase = g_vars["supabase"]
+
+    if not supabase:
+        raise Exception("Supabase client not initialized")
+
+    try:
+        # Get current count
+        response = await asyncio.to_thread(
+            lambda: supabase.table("user_configs")
+            .select("kyc_count")
+            .eq("user_id", user_id)
+            .execute()
+        )
+
+        current_count = 0
+        if response.data:
+            current_count = response.data[0].get("kyc_count", 0) or 0
+
+        # Check if count < 3
+        if current_count >= 3:
+            logger.warning(f"User {user_id} has reached kyc_count limit: {current_count}")
+            return False
+
+        # Increment and update (use upsert in case user_configs doesn't exist yet)
+        new_count = current_count + 1
+        await asyncio.to_thread(
+            lambda: supabase.table("user_configs")
+            .upsert({"user_id": user_id, "kyc_count": new_count, "updated_at": datetime.utcnow().isoformat()}, on_conflict="user_id")
+            .execute()
+        )
+
+        logger.info(f"Incremented kyc_count for user {user_id}: {current_count} -> {new_count}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to check/increment kyc_count: {e}", exc_info=True)
+        raise Exception(f"KYC count check failed: {str(e)}")
