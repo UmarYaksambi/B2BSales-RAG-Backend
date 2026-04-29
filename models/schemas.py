@@ -225,3 +225,15 @@ class HelpChatResponse(BaseModel):
 
 class IndexHelpDocsRequest(BaseModel):
     bucket_path: str = "help-docs" # Folder in supabase storage
+    # --- Tutorial Chat Models ---
+class AppContext(BaseModel):
+    current_page: Optional[str] = None
+    errors: Optional[List[str]] = []
+    form_state: Optional[Dict[str, str]] = {}
+    user_role: Optional[str] = None
+
+class TutorialChatRequest(BaseModel):
+    message: str
+    context: str
+    history: Optional[List[Dict[str, str]]] = []
+    app_context: Optional[AppContext] = None
