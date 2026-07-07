@@ -185,7 +185,7 @@ B2BSales-RAG-Backend/
 
 ## 🤝 Contributing
 
-We welcome contributions! Please ensure any new AI helpers or prompt modifications are thoroughly tested using the included `testing.py` suite.
+We welcome contributions! Please ensure any new AI helpers or prompt modifications are thoroughly tested.
 
 ### How to contribute
 
@@ -202,8 +202,8 @@ Licensed under the **MIT License**.
 See `LICENSE` for details.
 
 ---
-
-**Built with ❤️ for supercharge B2B sales workflows**
-
-[GitHub](https://www.google.com/search?q=https://github.com/UmarYaksambi/B2BSales-RAG-Backend) •
-[Donate](https://buymeacoffee.com/UmarYaksambi)
+<p align="center">
+  <strong>Built with ❤️ to supercharge B2B sales workflows</strong><br><br>
+  <a href="https://github.com/UmarYaksambi/B2BSales-RAG-Backend">GitHub</a> •
+  <a href="https://buymeacoffee.com/UmarYaksambi">Buy Me Coffee</a>
+</p>
