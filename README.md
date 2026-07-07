@@ -1,152 +1,209 @@
-# B2BSales-RAG-Backend
+# B2B Sales RAG Backend 🚀
 
-A high-performance, AI-powered B2B Sales Assistant backend built with FastAPI. This system is designed to empower sales teams by automating client research, providing real-time meeting intelligence, and offering an interactive multi-modal Retrieval-Augmented Generation (RAG) engine for querying company documents and sales collateral.
+> **An intelligent, containerized backend enabling Retrieval-Augmented Generation for B2B sales workflows.**
+> This API powers sales copilots by processing documents, automating KYC (Know Your Customer) workflows, and providing contextual search to help sales teams prepare for meetings and close deals faster.
+> 
+> 
 
-## 🚀 Key Features
+---
 
-### 1. Multi-Modal RAG Engine
-* **Universal Document Support:** Semantic search across PDF, DOCX, XLSX, PPTX, and HTML files. Uses local OCR (Tesseract) as a fallback for image-based PDFs.
-* **Web Crawling:** Integrated URL crawling using Trafilatura and BeautifulSoup to instantly index competitor websites or client pages into the vector database.
-* **Stateless Vector Store:** Uses an in-memory FAISS index backed by `intfloat/e5-large-v2` embeddings. The index dynamically syncs with Google Cloud Storage (GCS) on startup and shutdown, enabling seamless deployment on stateless container platforms like Google Cloud Run.
+## 🌍 Why This Project?
 
-### 2. Graph RAG Integration
-* **Complex Data Relationships:** Leverages Neo4j for graph-based document retrieval.
-* **Advanced Reranking:** Integrates Cohere (`rerank-v3.5`) to intelligently rerank retrieved graph nodes and vector chunks before passing them to the LLM.
+B2B sales teams often struggle with information overload, scattered client data, and time-consuming meeting preparation.
 
-### 3. Real-Time Meeting Intelligence
-* **Live Transcription & Diarization:** Integrates with external recording bots and processes live audio using OpenAI's Whisper model with noise reduction (SciPy/Noisereduce).
-* **MEDPIC Qualification:** Automatically analyzes transcripts in real-time to track sales qualification progress across MEDPIC categories (Metrics, Economic Buyer, Decision Criteria, Decision Process, Identify Pain, Champion).
-* **Sentiment & Buying Signals:** Detects critical positive/negative alerts, scores participant engagement, and identifies key buying signals (Pricing, Timeline, Features) using LLM-based linguistic analysis.
+This backend is built to streamline the sales lifecycle by enabling:
 
-### 4. Automated Sales Training
-* **Interactive Quizzes:** Dynamically generates multiple-choice quizzes and role-play scenarios based on uploaded product documentation.
-* **Semantic Evaluation:** Uses LLMs to evaluate sales representatives' answers against ideal concepts, providing lenient, coaching-style feedback and identifying missed key points.
+* 📶 **Instant contextual search across sales documents**
 
-## 🛠 Tech Stack
+* 🌐 **Automated KYC (Know Your Customer) data parsing and verification**
 
-* **Framework:** Python 3.11, FastAPI, Uvicorn
-* **Database & Auth:** Supabase (PostgreSQL, JWT Authentication via JWKS)
-* **Graph Database:** Neo4j
-* **Cloud Storage:** Google Cloud Storage (GCS)
-* **AI & Machine Learning:**
-  * OpenAI (`gpt-4o`, `whisper-1`, `text-embedding-3-small`)
-  * Groq (`llama-3.3-70b-versatile` for high-speed inference)
-  * HuggingFace Transformers (Local embedding generation)
-  * Cohere (Reranking)
-* **Vector Store:** FAISS (Facebook AI Similarity Search)
-* **Document Processing:** PyMuPDF, python-docx, openpyxl, python-pptx, pytesseract
+* 🧠 **AI-driven meeting goal generation and structuring**
 
-## 🏗 Architecture & Design Patterns
+* 🏫 **Containerized, easily deployable microservices architecture**
 
-* **Stateless Containerization:** Designed to run on Google Cloud Run. Heavy local state (like the FAISS index) is automatically serialized, backed up to GCS, and restored during the ASGI lifespan events.
-* **Asynchronous Processing:** Heavy tasks such as document chunking, embedding generation, web scraping, and database syncing are offloaded to FastAPI `BackgroundTasks` and `asyncio.to_thread` to prevent event loop blocking.
-* **Multi-LLM Strategy:** Routes tasks to the most efficient model. Groq is utilized for high-speed summarization and conversational AI, OpenAI handles complex web-search augmented queries, and local models handle embedding generation to save costs.
 
-## 📁 Project Structure
+Whether parsing complex company domains or chatting with a Help Bot, this backend provides the AI muscle for modern sales tooling.
 
-The codebase is organized using a modular, domain-driven design to ensure scalability and maintainability:
+---
 
-```text
-├── main.py                 # Primary entry point: configures FastAPI, CORS, ASGI lifespan, and registers routers
-├── core/                   # Application-wide configurations and setup
-│   ├── config.py           # Environment variables, constants, and global client initializations
-│   ├── auth.py             # JWT authentication and JWKS validation logic via Supabase
-│   └── dependencies.py     # FastAPI dependency injections (e.g., auth guards, DB sessions)
-├── models/                 # Pydantic data schemas for strict type validation
-│   ├── schemas.py          # General request/response models (AskRequest, UploadResponse, etc.)
-│   └── kyc_models.py       # Domain-specific schemas for KYC profiling and RAG search
-├── routers/                # API Endpoints (Modularized FastAPI Routers)
-│   ├── search.py           # Multi-modal RAG search, graph querying, and chat endpoints
-│   ├── documents.py        # Document upload, parsing, and deletion endpoints
-│   ├── training.py         # Quizzes, role-play generation, and semantic answer evaluation
-│   ├── meeting_goals.py    # Real-time meeting intelligence and MEDPIC analysis routes
-│   └── ...                 # Other modular route handlers (settings, KYC, help bot)
-├── services/               # Core business logic and background processing
-│   ├── ai_helpers.py       # Multi-LLM routing, prompt construction, and external API calls
-│   ├── processing.py       # Document chunking, local OCR (Tesseract), and embedding generation
-│   ├── storage.py          # FAISS vector store logic and state synchronization with Google Cloud Storage
-│   └── kyc_services.py     # Automated web-scraping and data synthesis for client research
-├── requirements.txt        # Exact Python dependencies and version constraints
-├── Dockerfile              # Multi-stage production Docker configuration (compiles C-extensions for OCR)
-└── .env                    # Environment variables (not committed to version control)
-```
+## ✨ Core Features
 
-## ⚙️ Local Setup & Installation
+### 🧠 RAG & AI Processing Engine
+
+The core of the backend is built around intelligent document retrieval and processing.
+
+* **Contextual Search & Retrieval**
+Dedicated search endpoints (`search.py`) process complex queries against stored business documents (`documents.py`, `processing.py`).
+
+
+* **Dynamic AI Prompting**
+Managed prompt templates (`prompts.py`) and AI orchestration helpers (`ai_helpers.py`) ensure the LLM responses are highly tailored to B2B contexts.
+
+
+* **Help Bot Integration**
+A dedicated conversational endpoint (`help_bot.py`) to guide users through sales workflows and document querying.
+
+
+
+---
+
+### 🎯 Meeting Focus & Goals
+
+Meeting preparation shouldn't be chaotic. The `meeting_goals.py` module structures data perfectly for dashboard consumption.
+
+* **Distinct Data Hierarchies**
+The API is designed to group seller objectives and client background information into clear, distinct data sections.
+* **UI-Ready Payloads**
+Returns structured JSON that allows frontends to easily map distinct color-coded sections for clients vs. internal sellers.
+
+---
+
+### 🏢 Automated KYC Pipeline
+
+A fully-featured module for handling sensitive onboarding and verification tasks.
+
+* **Modular KYC Architecture**
+Separates routing (`kyc_router.py`), business logic (`kyc_services.py`), models (`kyc_models.py`), and database interactions (`kyc_database.py`) for clean scaling.
+
+
+* **Custom KYC Prompting**
+Uses specialized AI instructions (`kyc_prompts.py`) to accurately extract entity information from standard documents.
+
+
+
+---
+
+### ⚙️ Developer Experience & Config
+
+Built to be deployed anywhere, but easy to run locally.
+
+* **Frictionless Local Testing**
+Authentication schema dependencies have been temporarily bypassed in the configuration layers (`config.py`, `settings.py`) so developers can test the RAG pipeline immediately without complex auth setups.
+
+
+* **Container-First**
+Ships with a ready-to-use `Dockerfile` and `.dockerignore` for immediate cloud deployment (e.g., Google Cloud Run).
+
+
+
+---
+
+## 🛠️ Technical Architecture
+
+This API is structured as a modern Python backend, optimized for AI workloads.
+
+| Layer | Technology | Purpose |
+| --- | --- | --- |
+| **Framework** | **FastAPI / Python** | Core API & Routing |
+| **Deployment** | **Docker** | Containerization |
+| **AI (Logic)** | **LLM Integration** | Prompts & AI Helpers |
+| **Data Validation** | **Pydantic** | Data Schemas & Models |
+| **File I/O** | **Storage Services** | Document Processing |
+
+---
+
+## 🚀 Getting Started
+
+### Prerequisites
+
+* Python **3.10+**
+* Docker (optional, for containerized runs)
+
+
+* Relevant AI Provider API Keys
+
+---
+
+### Installation
 
 1. **Clone the repository**
-   ```bash
-   git clone [https://github.com/yourusername/B2BSales-RAG-Backend.git](https://github.com/yourusername/B2BSales-RAG-Backend.git)
-   cd B2BSales-RAG-Backend
-   ```
-
-2. **Create a virtual environment**
-   ```bash
-   python -3.11 -m venv venv
-   source venv/bin/activate  # On Windows use `venv\Scripts\activate`
-   ```
-
-3. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Environment Variables**
-   Create a `.env` file in the root directory:
-   ```env
-   APP_ENV=development
-
-   # Database & Storage
-   SUPABASE_URL=your_supabase_url
-   SUPABASE_KEY=your_supabase_anon_key
-   SUPABASE_JWT_SECRET=your_jwt_secret
-   GCS_BUCKET_NAME=your_gcs_bucket_name
-   NEO4J_URI=your_neo4j_uri
-   NEO4J_USER=neo4j
-   NEO4J_PASSWORD=your_neo4j_password
-
-   # AI API Keys
-   OPENAI_API_KEY=your_openai_key
-   GROQ_API_KEY=your_groq_key
-   COHERE_API_KEY=your_cohere_key
-   HF_TOKEN=your_huggingface_token
-   ```
-
-5. **Authenticate with Google Cloud (for GCS access)**
-   ```bash
-   gcloud auth application-default login
-   ```
-
-6. **Run the application**
-   ```bash
-   uvicorn main:app --reload --port 8000
-   ```
-   The interactive API documentation will be available at `http://localhost:8000/docs`.
-
-## 🐳 Docker & Cloud Deployment
-
-This project includes a multi-stage `Dockerfile` optimized for production, keeping the final image size minimal while compiling necessary C-extensions for OCR and document processing.
-
-### Docker Build
 
 ```bash
-docker build -t b2b-sales-backend .
-docker run -p 8080:8080 --env-file .env b2b-sales-backend
+git clone https://github.com/YOUR_USERNAME/B2BSales-RAG-Backend.git
+cd B2BSales-RAG-Backend
+
 ```
 
-### Google Cloud Run Deployment
+2. **Install dependencies**
+
 
 ```bash
-gcloud builds submit --tag us-docker.pkg.dev/your-project/repo/sales-backend
-gcloud run deploy sales-backend \
-  --image us-docker.pkg.dev/your-project/repo/sales-backend \
-  --region us-central1 \
-  --execution-environment gen2 \
-  --allow-unauthenticated \
-  --memory 8Gi \
-  --cpu 4 \
-  --timeout 600s
+pip install -r requirements.txt
+
 ```
 
-## 📝 License
+3. **Environment Configuration**
 
-[MIT License](https://www.google.com/search?q=LICENSE)
+Ensure your API keys and database URIs are configured (auth checks are currently disabled for local dev).
+
+4. **Run the development server**
+
+
+```bash
+uvicorn main:app --reload
+
+```
+
+5. **Open API Docs in your browser**
+
+```
+http://localhost:8000/docs
+
+```
+
+---
+
+## 📂 Project Structure
+
+```bash
+B2BSales-RAG-Backend/
+├── app.py / main.py       # Application entry points[cite: 1]
+├── core/                  # Core configurations[cite: 1]
+│   ├── auth.py            # Authentication logic[cite: 1]
+│   ├── config.py          # Environment settings[cite: 1]
+│   ├── dependencies.py    # FastAPI dependencies[cite: 1]
+│   ├── kyc_database.py    # KYC DB connections[cite: 1]
+│   └── prompts.py         # Base LLM prompts[cite: 1]
+├── models/                # Pydantic schemas[cite: 1]
+│   ├── kyc_models.py      # KYC specific types[cite: 1]
+│   └── schemas.py         # Global request/response models[cite: 1]
+├── routers/               # API Endpoints[cite: 1]
+│   ├── documents.py       # File handling[cite: 1]
+│   ├── kyc_router.py      # KYC endpoints[cite: 1]
+│   ├── meeting_goals.py   # Prep & goals generation[cite: 1]
+│   └── search.py          # RAG retrieval endpoints[cite: 1]
+├── services/              # Business Logic[cite: 1]
+│   ├── ai_helpers.py      # LLM orchestration[cite: 1]
+│   ├── processing.py      # Text/Doc processing[cite: 1]
+│   └── storage.py         # File persistence[cite: 1]
+├── Dockerfile             # Container configuration[cite: 1]
+└── requirements.txt       # Python dependencies[cite: 1]
+
+```
+
+---
+
+## 🤝 Contributing
+
+We welcome contributions! Please ensure any new AI helpers or prompt modifications are thoroughly tested using the included `testing.py` suite.
+
+### How to contribute
+
+1. Fork the repository
+2. Create a feature branch
+3. Commit your changes
+4. Open a Pull Request
+
+---
+
+## 📄 License
+
+Licensed under the **MIT License**.
+See `LICENSE` for details.
+
+---
+
+**Built with ❤️ for supercharge B2B sales workflows**
+
+[GitHub](https://www.google.com/search?q=https://github.com/UmarYaksambi/B2BSales-RAG-Backend) •
+[Donate](https://buymeacoffee.com/UmarYaksambi)
